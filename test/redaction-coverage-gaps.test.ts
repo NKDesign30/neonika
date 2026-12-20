@@ -86,6 +86,32 @@ describe("redactText closes the remaining coverage gaps", () => {
     assert.equal(redactText(`before\n${block}\nafter`), "before\n[REDACTED_PRIVATE_KEY]\nafter");
   });
 
+  it("masks a cut-off key whose lines carry line numbers, indentation, quote marks or JSON quotes", () => {
+    const line = (n: number): string => `${alnum(40)}${hex(20)}${n}`;
+    const shapes: ReadonlyArray<(n: number) => string> = [
+      (n) => `${String(n + 10).padStart(6)}\t${line(n)}`,
+      (n) => `    ${line(n)}`,
+      (n) => `> ${line(n)}`,
+      (n) => `  "${line(n)}",`,
+      (n) => `${n + 10}: ${line(n)}`
+    ];
+    for (const shape of shapes) {
+      const input = [`${shape(0).replace(line(0), armour("BEGIN", "PRIVATE KEY"))}`, shape(1), shape(2), shape(3), "", "done here"].join("\n");
+      const output = redactText(input);
+      for (const n of [1, 2, 3]) {
+        assert.ok(!output.includes(line(n)), `${shape(n)} -> ${output}`);
+      }
+      assert.ok(output.endsWith("\ndone here"), output);
+    }
+  });
+
+  it("takes a short last base64 line of a cut-off key along", () => {
+    const tail = "Zm9vYmFy";
+    const output = redactText(`${armour("BEGIN", "PRIVATE KEY")}\n${base64Lines(2)}\n${tail}\n\nnext`);
+    assert.ok(!output.includes(tail), output);
+    assert.ok(output.endsWith("\nnext"), output);
+  });
+
   it("masks a cut-off PGP key with armour headers and stops at the prose behind it", () => {
     const body = base64Lines(3);
     const input = [
@@ -122,6 +148,9 @@ describe("redactText closes the remaining coverage gaps", () => {
       `Authorization: Digest ${"a=b, ".repeat(200_000)}`,
       `Authorization: Digest a="${"x".repeat(1_000_000)}`,
       "Authorization: OAuth ".repeat(60_000),
+      `${armour("BEGIN", "PRIVATE KEY")}\n${"1".repeat(1_000_000)}!`,
+      `${armour("BEGIN", "PRIVATE KEY")}\n${"1 ".repeat(500_000)}!`,
+      `${armour("BEGIN", "PRIVATE KEY")}\n${`${"a".repeat(16)}\n`.repeat(60_000)}`,
       `redis://:${"@".repeat(1_000_000)}`,
       `x://${"a:".repeat(300_000)}@`,
       `bot${"1".repeat(1_000_000)}`
