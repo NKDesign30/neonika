@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Discord `/cron add` now refuses to add a job while no owner identity is
+  linked and reads its time in `NEON_CRON_TIME_ZONE`, exactly as `cron-add`
+  does, instead of creating an ownerless UTC job.
 - The pause notice of a cron job without its own channel (every `cron-add`
   job) now goes to the tap's single Canary channel; with none, Doctor names the
   job as paused without a notice, instead of the owner learning nothing from a

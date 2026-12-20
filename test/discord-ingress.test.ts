@@ -527,7 +527,7 @@ describe("Neonika Discord ingress", () => {
           harness: new ThrowingHarness(),
           now: () => new Date("2026-05-31T18:00:00.000Z"),
           cronCommand: {
-            env: { NEON_CRON_STORE_ENABLED: "ready" }
+            env: { NEON_CRON_STORE_ENABLED: "ready", NEON_OWNER_ID: "owner-identity" }
           }
         }
       );

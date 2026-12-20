@@ -9064,12 +9064,12 @@ async function runCronCommandSmoke(): Promise<string> {
     const off = await processNeonCronCommand(
       projectRoot,
       createCronCommandSmokeMessage("/cron add deploy-check every-15m Check deploy sk-live-SHOULD-REDACT"),
-      { env: {}, now }
+      { env: { NEON_OWNER_ID: "smoke-owner" }, now }
     );
     const armed = await processNeonCronCommand(
       projectRoot,
       createCronCommandSmokeMessage("/cron add deploy-check every-15m Check deploy sk-live-SHOULD-REDACT"),
-      { env: { NEON_CRON_STORE_ENABLED: "ready" }, now }
+      { env: { NEON_CRON_STORE_ENABLED: "ready", NEON_OWNER_ID: "smoke-owner" }, now }
     );
     const listed = await processNeonCronCommand(projectRoot, createCronCommandSmokeMessage("/cron list"), {
       env: { NEON_CRON_STORE_ENABLED: "ready" },
