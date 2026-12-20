@@ -297,9 +297,12 @@ export {
   formatNeonZonedWindowKey,
   isNeonCronScheduleDue,
   isNeonValidTimeZone,
+  neonCronMaxCatchUpMs,
   parseNeonCronSchedule,
+  resolveNeonCronDueWindow,
   resolveNeonZonedWallClock,
   resolveNeonZonedWallClockMs,
+  type INeonCronDueWindow,
   type INeonCronFields,
   type INeonCronScheduleZone,
   type INeonZonedCronSlot,
@@ -321,10 +324,27 @@ export {
 export {
   buildNeonCronShadowRun,
   executeNeonCronRunIntents,
+  neonCronDefaultAgentId,
   type IExecuteNeonCronRunIntentsOptions,
   type INeonCronExecutionResult,
+  type INeonCronRunOutcome,
   type INeonCronShadowRunEmission
 } from "./automation/cronRunExecutor.js";
+export {
+  describeNeonCronJobAutoDisabled,
+  neonCronAutoDisableAfterFailures,
+  neonCronFailureBackoffMs,
+  notifyNeonCronJobAutoDisabled,
+  readNeonCronJobHealth,
+  recordNeonCronJobOutcomes,
+  resolveNeonCronJobHealthPath,
+  selectNeonCronJobHealth,
+  writeNeonCronJobHealth,
+  type INeonCronJobAutoDisable,
+  type INeonCronJobHealth,
+  type INeonCronJobHealthEntry,
+  type INeonCronJobOutcomeRecord
+} from "./automation/cronJobHealth.js";
 export {
   appendNeonCronIntentLog,
   buildNeonCronIntentEntries,
@@ -1412,15 +1432,22 @@ export {
   type TNeonHarnessSelectionReason
 } from "./harness/harnessSelector.js";
 export {
+  deliverNeonScheduledNotice,
+  deliverNeonScheduledRun,
   executeNeonScheduledAgentRun,
+  isNeonScheduledNoReply,
+  neonScheduledNoReplyToken,
   resolveNeonScheduledAgentExecutionGate,
+  type IDeliverNeonScheduledRunOptions,
   type IExecuteNeonScheduledAgentRunOptions,
   type INeonScheduledAgentExecutionGate,
   type INeonScheduledAgentExecutionResult,
   type INeonScheduledAgentRuntime,
   type INeonScheduledAgentSpecification,
+  type INeonScheduledDeliveryResult,
   type TNeonScheduledAgentExecutionReason,
-  type TNeonScheduledAgentExecutionState
+  type TNeonScheduledAgentExecutionState,
+  type TNeonScheduledDeliveryOutcome
 } from "./automation/scheduledAgentExecution.js";
 export {
   ClaudeStreamProcessTransport,

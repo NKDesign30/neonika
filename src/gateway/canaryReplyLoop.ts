@@ -70,6 +70,8 @@ export interface IDeliverNeonCanaryReplyForRunOptions {
   readonly projectRoot?: string;
   readonly pdfReview?: INeonPdfReviewRuntime;
   readonly voiceReply?: INeonDiscordVoiceReplyOptions;
+  /** `false`: an unconfirmed earlier attempt of the same run is reported, never sent again. */
+  readonly retryUncertain?: boolean;
 }
 
 export async function deliverNeonCanaryReplyForRun(
@@ -223,6 +225,7 @@ export async function deliverNeonCanaryReplyForRun(
       kind,
       target,
       payloadHash,
+      ...(options.retryUncertain === false ? { retryUncertain: false } : {}),
       send
     });
     return await attachCanaryReplyMarkers(
@@ -308,6 +311,7 @@ async function deliverCanaryReplyCard(
       kind: "embed",
       target,
       payloadHash,
+      ...(options.retryUncertain === false ? { retryUncertain: false } : {}),
       send: (deliveryTarget) => sendEmbeds(deliveryTarget, [card])
     });
     return result.state === "delivered" || result.state === "already-delivered"
@@ -356,6 +360,7 @@ async function deliverCanaryReplyPoll(
       kind: "poll",
       target,
       payloadHash,
+      ...(options.retryUncertain === false ? { retryUncertain: false } : {}),
       send: (deliveryTarget) => sendPoll(deliveryTarget, poll)
     });
     return result.state === "delivered" || result.state === "already-delivered"

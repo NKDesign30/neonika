@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import type { INeonChannelRouteRef } from "../channels/routeProjection.js";
 import { readReadyCutoverEnv } from "../core/cutover.js";
 import {
@@ -26,8 +29,16 @@ const defaultMaxAttempts = 2;
 const maximumMaxAttempts = 3;
 const previewMaxLength = 180;
 
+/** A scheduled turn whose whole reply is this token ends silently: no message. */
+export const neonScheduledNoReplyToken = "NO_REPLY";
+
 export type TNeonScheduledAgentExecutionReason = "execution-disabled" | "execution-enabled";
-export type TNeonScheduledAgentExecutionState = "blocked" | "executed" | "failed";
+/**
+ * `silent`: the agent answered NO_REPLY. `uncertain`: the post may have gone out
+ * but was not confirmed; it is never sent again.
+ */
+export type TNeonScheduledAgentExecutionState = "blocked" | "executed" | "silent" | "uncertain" | "failed";
+export type TNeonScheduledDeliveryOutcome = "delivered" | "suppressed" | "uncertain" | "not-attempted";
 
 export interface INeonScheduledAgentExecutionGate {
   readonly enabled: boolean;
@@ -64,6 +75,19 @@ export interface INeonScheduledAgentExecutionResult {
   readonly retryCount: number;
   readonly outboundSent: boolean;
   readonly diagnostics: readonly string[];
+}
+
+export interface IDeliverNeonScheduledRunOptions {
+  readonly projectRoot: string;
+  readonly run: INeonGatewayShadowRun;
+  readonly deliveryTarget?: INeonChannelRouteRef;
+  readonly sender?: INeonOutboundSender;
+  readonly writeRun?: (projectRoot: string, run: INeonGatewayShadowRun) => Promise<void>;
+}
+
+export interface INeonScheduledDeliveryResult {
+  readonly outcome: TNeonScheduledDeliveryOutcome;
+  readonly run: INeonGatewayShadowRun;
 }
 
 export interface IExecuteNeonScheduledAgentRunOptions {
@@ -193,41 +217,36 @@ export async function executeNeonScheduledAgentRun(
     throw new Error("Scheduled agent execution produced no terminal run");
   }
 
-  let persistedRun = terminalRun;
-  let outboundSent = false;
-  if (
-    persistedRun.status === "completed" &&
-    options.specification.deliveryTarget?.channel === "discord" &&
-    options.runtime.sender
-  ) {
-    const delivery = await deliverNeonCanaryReplyForRun({
-      run: persistedRun,
-      sender: options.runtime.sender,
-      replyMode: "channel",
-      projectRoot: options.projectRoot
-    });
-    if (delivery.state === "delivered" && delivery.messageId) {
-      persistedRun = markNeonGatewayRunDelivered(persistedRun, {
-        messageId: delivery.messageId,
-        ...(delivery.reason ? { reason: delivery.reason } : {}),
-        ...(delivery.cutoverStage ? { cutoverStage: delivery.cutoverStage } : {})
-      });
-      await writeRun(options.projectRoot, persistedRun);
-      outboundSent = true;
-    } else {
-      persistedRun = {
-        ...persistedRun,
-        delivery: {
-          ...persistedRun.delivery,
-          reason: `scheduled-outbound-${delivery.reason ?? delivery.state}`
-        }
-      };
-      await writeRun(options.projectRoot, persistedRun);
-    }
+  if (terminalRun.status === "completed" && isNeonScheduledNoReply(terminalRun.finalText)) {
+    const silentRun = withDeliveryReason(terminalRun, "scheduled-no-reply");
+    await writeRun(options.projectRoot, silentRun);
+    return {
+      state: "silent",
+      run: silentRun,
+      attempts,
+      retryCount: Math.max(0, attempts - 1),
+      outboundSent: false,
+      diagnostics: [
+        `Scheduled ${options.specification.source} run answered ${neonScheduledNoReplyToken} after ${attempts} attempt(s).`,
+        "Nothing to report; no message was posted."
+      ]
+    };
   }
 
+  const delivery =
+    terminalRun.status === "completed"
+      ? await deliverNeonScheduledRun({
+          projectRoot: options.projectRoot,
+          run: terminalRun,
+          writeRun,
+          ...(options.specification.deliveryTarget ? { deliveryTarget: options.specification.deliveryTarget } : {}),
+          ...(options.runtime.sender ? { sender: options.runtime.sender } : {})
+        })
+      : { outcome: "not-attempted" as const, run: terminalRun };
+  const persistedRun = delivery.run;
+  const outboundSent = delivery.outcome === "delivered";
   const state: TNeonScheduledAgentExecutionState =
-    persistedRun.status === "completed" ? "executed" : "failed";
+    persistedRun.status !== "completed" ? "failed" : delivery.outcome === "uncertain" ? "uncertain" : "executed";
   return {
     state,
     run: persistedRun,
@@ -238,9 +257,88 @@ export async function executeNeonScheduledAgentRun(
       `Scheduled ${options.specification.source} run ${state} after ${attempts} attempt(s).`,
       outboundSent
         ? "Outbound delivered through the existing Canary sender policy."
-        : "Outbound not delivered; no eligible gated delivery completed."
+        : delivery.outcome === "uncertain"
+          ? "Outbound unconfirmed; it is not sent again. Check the channel."
+          : "Outbound not delivered; no eligible gated delivery completed."
     ]
   };
+}
+
+/**
+ * Record a scheduler notice (no agent turn) as a terminal run and post it the
+ * way a scheduled reply is posted: through the Canary gate, at most once per
+ * run id.
+ */
+export async function deliverNeonScheduledNotice(options: {
+  readonly projectRoot: string;
+  readonly specification: INeonScheduledAgentSpecification;
+  readonly sender?: INeonOutboundSender;
+  readonly writeRun?: (projectRoot: string, run: INeonGatewayShadowRun) => Promise<void>;
+}): Promise<INeonScheduledDeliveryResult> {
+  const writeRun = options.writeRun ?? writeNeonGatewayRunLatest;
+  const run = buildScheduledTerminalRun({
+    specification: options.specification,
+    message: createScheduledGatewayMessage(options.projectRoot, options.specification),
+    status: "completed",
+    completedAt: options.specification.receivedAt,
+    finalText: redactText(options.specification.content),
+    deliveryReason: "scheduled-notice"
+  });
+  await writeRun(options.projectRoot, run);
+  return await deliverNeonScheduledRun({
+    projectRoot: options.projectRoot,
+    run,
+    writeRun,
+    ...(options.specification.deliveryTarget ? { deliveryTarget: options.specification.deliveryTarget } : {}),
+    ...(options.sender ? { sender: options.sender } : {})
+  });
+}
+
+/** Exact whole-reply token, case-insensitive; a reply that merely mentions it is posted. */
+export function isNeonScheduledNoReply(text: string): boolean {
+  return text.trim().toUpperCase() === neonScheduledNoReplyToken;
+}
+
+/**
+ * Post a completed scheduled run to its Discord target through the Canary reply
+ * loop and record the outcome on the run. Nothing is sent without a sender and
+ * a Discord target, and the sender's Canary gate still decides. An earlier
+ * attempt of the same run that was not confirmed is never sent again.
+ */
+export async function deliverNeonScheduledRun(
+  options: IDeliverNeonScheduledRunOptions
+): Promise<INeonScheduledDeliveryResult> {
+  if (options.run.status !== "completed" || options.deliveryTarget?.channel !== "discord" || !options.sender) {
+    return { outcome: "not-attempted", run: options.run };
+  }
+  const writeRun = options.writeRun ?? writeNeonGatewayRunLatest;
+  const delivery = await deliverNeonCanaryReplyForRun({
+    run: options.run,
+    sender: options.sender,
+    replyMode: "channel",
+    projectRoot: options.projectRoot,
+    retryUncertain: false
+  });
+  if (delivery.state === "delivered" && delivery.messageId) {
+    const delivered = markNeonGatewayRunDelivered(options.run, {
+      messageId: delivery.messageId,
+      ...(delivery.reason ? { reason: delivery.reason } : {}),
+      ...(delivery.cutoverStage ? { cutoverStage: delivery.cutoverStage } : {})
+    });
+    await writeRun(options.projectRoot, delivered);
+    return { outcome: "delivered", run: delivered };
+  }
+  const uncertain = delivery.state === "transport-error";
+  const run = withDeliveryReason(
+    options.run,
+    uncertain ? "scheduled-outbound-uncertain" : `scheduled-outbound-${delivery.reason ?? delivery.state}`
+  );
+  await writeRun(options.projectRoot, run);
+  return { outcome: uncertain ? "uncertain" : "suppressed", run };
+}
+
+function withDeliveryReason(run: INeonGatewayShadowRun, reason: string): INeonGatewayShadowRun {
+  return { ...run, delivery: { ...run.delivery, reason } };
 }
 
 function createScheduledGatewayMessage(
@@ -281,8 +379,10 @@ function buildScheduledTerminalRun(params: {
   readonly status: "completed" | "failed";
   readonly failureMessage?: string;
   readonly completedAt: string;
+  readonly finalText?: string;
+  readonly deliveryReason?: string;
 }): INeonGatewayShadowRun {
-  const finalText = "";
+  const finalText = params.finalText ?? "";
   const events: readonly TCodexHarnessEvent[] =
     params.status === "failed"
       ? [{ kind: "failed", message: params.failureMessage ?? "Scheduled agent execution failed." }]
@@ -316,7 +416,7 @@ function buildScheduledTerminalRun(params: {
       state: "suppressed",
       targetChannel: params.message.channel,
       targetChannelId: params.message.channelId,
-      reason: "scheduled-agent-execution-blocked",
+      reason: params.deliveryReason ?? "scheduled-agent-execution-blocked",
       finalText
     },
     startedAt: params.specification.receivedAt,

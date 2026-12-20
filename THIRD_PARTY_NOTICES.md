@@ -53,8 +53,13 @@ owner permission under this repository's MIT license.
 | `src/memory/neonMemoryDbOpen.ts` | SQLite open policy |
 | `src/memory/neonMemoryEmbeddingBackfill.ts` | Gated embedding backfill |
 | `src/memory/neonMemoryRecallTelemetry.ts` | Recall-gap telemetry |
-| `src/automation/cronSchedule.ts` | IANA wall-clock cron slots across DST changes |
+| `src/automation/cronSchedule.ts` | IANA wall-clock cron slots across DST changes; latest due window with a 24 h catch-up bound |
 | `src/automation/cronStore.ts` | Scheduled-turn job fields: zone, one-shot time, prompt, agent, active hours, quiet flag, owner |
+| `src/automation/cronJobHealth.ts` | Scheduled-turn failure backoff, auto-disable and owner notice |
+| `src/automation/cronDaemonService.ts` | Failure bookkeeping and owner notice per daemon tick |
+| `src/automation/cronRunExecutor.ts` | `NO_REPLY` instruction and per-window outcomes of cron turns |
+| `src/automation/scheduledAgentExecution.ts` | Silent `NO_REPLY` turns and unconfirmed posts that are never sent again |
+| `src/gateway/deliveryReceiptStore.ts` | `retryUncertain` option for unconfirmed delivery attempts |
 | `src/gateway/runStallWatchdog.ts` | Run stall watchdog with one recovery turn |
 | `src/gateway/runStallWatchdogSmoke.ts` | Stall watchdog smoke through the Discord tap |
 | `src/gateway/discordProgressCard.ts` | Elapsed minutes and stall notices on the progress card |
@@ -64,6 +69,7 @@ owner permission under this repository's MIT license.
 | `test/memory-index-activity.test.ts` | Memory activity coverage |
 | `test/memory-maintenance-gate.test.ts` | Maintenance gate coverage |
 | `test/cron-scheduled-turns.test.ts` | Scheduled-turn store, daemon and `cron-add` coverage |
+| `test/cron-scheduled-turn-safety.test.ts` | One run per window, `NO_REPLY`, backoff, auto-disable and uncertain delivery coverage |
 | `test/cron-zoned-schedule.test.ts` | Zoned cron slot coverage |
 | `test/neon-memory-db-open.test.ts` | SQLite policy coverage |
 | `test/neon-memory-embedding-backfill.test.ts` | Backfill coverage |
@@ -165,6 +171,8 @@ the constant originated upstream.
 | `src/harness/threadRun.ts` | `src/agents/tool-display-config.ts` | bounded tool-detail extraction keys |
 | `src/harness/redaction.ts` | `src/logging/redact-patterns.ts` | `VENDOR_TOKEN_REDACT_PATTERNS` vendor token shapes, narrowed |
 | `src/automation/cronSchedule.ts` | `src/cron/active-hours.ts` | active hours compared on the wall clock of the job's IANA zone |
+| `src/automation/cronJobHealth.ts` | `src/cron/service/jobs-scheduling.ts`, `src/cron/service/auto-disable.ts` | error backoff and auto-disable after repeated failures |
+| `src/automation/scheduledAgentExecution.ts`, `src/automation/cronRunExecutor.ts` | `src/auto-reply/tokens.ts`, `src/cron/default-proactive-job.ts` | exact whole-reply `NO_REPLY` token and the instruction for unattended turns |
 | `src/doctor/serviceAuditLaunchd.ts` | `src/daemon/launchctl-job.ts` | reading only the root fields of `launchctl print` |
 | `src/doctor/serviceAuditSystemd.ts` | `src/daemon/systemd-runtime.ts` | `systemctl show` property set for service runtime state |
 

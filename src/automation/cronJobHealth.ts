@@ -1,0 +1,256 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+
+import type { INeonGatewayShadowRun } from "../gateway/types.js";
+import type { INeonCronRunOutcome } from "./cronRunExecutor.js";
+import type { INeonCronStoreJob } from "./cronStore.js";
+import {
+  deliverNeonScheduledNotice,
+  type INeonScheduledAgentRuntime,
+  type INeonScheduledDeliveryResult
+} from "./scheduledAgentExecution.js";
+
+/**
+ * Failure policy of the cron daemon: consecutive failed turns back off
+ * (1, 5, 15, then 60 minutes) and the fifth one in a row pauses the job and
+ * tells its owner once. A post whose delivery is unconfirmed counts as a
+ * failure too; it is never sent again.
+ *
+ * The counts belong to one job definition: every operator change to the job
+ * (`cron-enable`, `cron-edit`, ...) moves its `updatedAtMs` and starts over.
+ * The state lives in its own file next to the daemon cursor, so pausing works
+ * without write access to the operator's cron store.
+ *
+ * Pattern references (rebuilt, no code copied): OpenClaw
+ * src/cron/service/jobs-scheduling.ts (error backoff) and
+ * src/cron/service/auto-disable.ts.
+ */
+
+export const neonCronFailureBackoffMs = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
+export const neonCronAutoDisableAfterFailures = 5;
+
+export interface INeonCronJobHealthEntry {
+  /** `updatedAtMs` of the job definition these failures count against. */
+  readonly definitionAtMs: number;
+  readonly consecutiveFailures: number;
+  /** No run before this instant. */
+  readonly backoffUntil?: string;
+  /** Redacted reason of the latest failure. */
+  readonly lastFailure?: string;
+  /** Set when the streak paused the job. */
+  readonly autoDisabledAt?: string;
+}
+
+export interface INeonCronJobHealth {
+  readonly version: 1;
+  readonly jobs: Readonly<Record<string, INeonCronJobHealthEntry>>;
+}
+
+export interface INeonCronJobAutoDisable {
+  readonly job: INeonCronStoreJob;
+  readonly entry: INeonCronJobHealthEntry;
+}
+
+export interface INeonCronJobOutcomeRecord {
+  readonly health: INeonCronJobHealth;
+  readonly changed: boolean;
+  readonly autoDisabled: readonly INeonCronJobAutoDisable[];
+}
+
+const emptyHealth: INeonCronJobHealth = { version: 1, jobs: {} };
+const uncertainFailure = "the post was not confirmed and is not sent again";
+
+export function resolveNeonCronJobHealthPath(projectRoot: string): string {
+  return join(resolve(projectRoot), "state", "automation", "cron-job-health.json");
+}
+
+/** Missing or unreadable state is no failure history: every job starts clean. */
+export async function readNeonCronJobHealth(projectRoot: string): Promise<INeonCronJobHealth> {
+  try {
+    return normalizeHealth(JSON.parse(await readFile(resolveNeonCronJobHealthPath(projectRoot), "utf8")));
+  } catch {
+    return emptyHealth;
+  }
+}
+
+export async function writeNeonCronJobHealth(projectRoot: string, health: INeonCronJobHealth): Promise<void> {
+  const path = resolveNeonCronJobHealthPath(projectRoot);
+  await mkdir(dirname(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(health, null, 2)}\n`, "utf8");
+  await rename(temporary, path);
+}
+
+/** The entry of the job's current definition, if there is one. */
+export function selectNeonCronJobHealth(
+  health: INeonCronJobHealth | undefined,
+  job: Pick<INeonCronStoreJob, "id" | "updatedAtMs">
+): INeonCronJobHealthEntry | undefined {
+  const entry = health?.jobs[job.id];
+  return entry?.definitionAtMs === job.updatedAtMs ? entry : undefined;
+}
+
+/**
+ * Apply one tick's outcomes. A failed or unconfirmed turn extends the streak
+ * and sets the backoff; a completed or silent one clears it; shadow and
+ * blocked runs leave it alone. Entries of removed jobs or older definitions
+ * are dropped. Pure.
+ */
+export function recordNeonCronJobOutcomes(
+  health: INeonCronJobHealth,
+  jobs: readonly INeonCronStoreJob[],
+  outcomes: readonly INeonCronRunOutcome[],
+  nowMs: number
+): INeonCronJobOutcomeRecord {
+  const next: Record<string, INeonCronJobHealthEntry> = {};
+  for (const job of jobs) {
+    const entry = selectNeonCronJobHealth(health, job);
+    if (entry) {
+      next[job.id] = entry;
+    }
+  }
+  const autoDisabled: INeonCronJobAutoDisable[] = [];
+
+  for (const outcome of outcomes) {
+    const job = jobs.find((candidate) => candidate.id === outcome.jobId);
+    if (!job) {
+      continue;
+    }
+    if (outcome.state === "executed" || outcome.state === "silent") {
+      delete next[job.id];
+      continue;
+    }
+    if (outcome.state !== "failed" && outcome.state !== "uncertain") {
+      continue;
+    }
+    const previous = next[job.id];
+    if (previous?.autoDisabledAt) {
+      continue;
+    }
+    const consecutiveFailures = (previous?.consecutiveFailures ?? 0) + 1;
+    const backoffMs =
+      neonCronFailureBackoffMs[Math.min(consecutiveFailures, neonCronFailureBackoffMs.length) - 1] ?? 0;
+    const lastFailure = outcome.state === "uncertain" ? uncertainFailure : outcome.failure;
+    const pause = consecutiveFailures >= neonCronAutoDisableAfterFailures;
+    const entry: INeonCronJobHealthEntry = {
+      definitionAtMs: job.updatedAtMs,
+      consecutiveFailures,
+      ...(pause ? {} : { backoffUntil: new Date(nowMs + backoffMs).toISOString() }),
+      ...(lastFailure ? { lastFailure } : {}),
+      ...(pause ? { autoDisabledAt: new Date(nowMs).toISOString() } : {})
+    };
+    next[job.id] = entry;
+    if (pause) {
+      autoDisabled.push({ job, entry });
+    }
+  }
+
+  const updated: INeonCronJobHealth = { version: 1, jobs: next };
+  return {
+    health: updated,
+    changed: JSON.stringify(updated) !== JSON.stringify(normalizeHealth(health)),
+    autoDisabled
+  };
+}
+
+export function describeNeonCronJobAutoDisabled(
+  job: Pick<INeonCronStoreJob, "id">,
+  entry: INeonCronJobHealthEntry
+): string {
+  return `Paused after ${entry.consecutiveFailures} failures in a row; cron-enable ${job.id} turns it back on.`;
+}
+
+/**
+ * Tell the job's owner, in the job's own channel, that it was paused. The
+ * notice is a terminal run with a run id fixed per job definition, posted
+ * through the Canary-gated path: with outbound off it stays a suppressed
+ * record, and a repeat of the same pause never posts twice.
+ */
+export async function notifyNeonCronJobAutoDisabled(options: {
+  readonly projectRoot: string;
+  readonly disabled: INeonCronJobAutoDisable;
+  readonly agentId: string;
+  readonly runtime?: Pick<INeonScheduledAgentRuntime, "sender">;
+  readonly writeRun?: (projectRoot: string, run: INeonGatewayShadowRun) => Promise<void>;
+}): Promise<INeonScheduledDeliveryResult> {
+  const { job, entry } = options.disabled;
+  const label = job.label.trim() || job.id;
+  const content = [
+    `Cron job "${label}" (${job.id}) is paused after ${entry.consecutiveFailures} failures in a row.`,
+    ...(entry.lastFailure ? [`Last failure: ${entry.lastFailure}.`] : []),
+    `Run \`cron-enable ${job.id}\` to turn it back on.`
+  ].join(" ");
+  return await deliverNeonScheduledNotice({
+    projectRoot: options.projectRoot,
+    specification: {
+      runId: `cron-${sanitizeRunIdPart(job.id)}-auto-disabled-${sanitizeRunIdPart(new Date(entry.definitionAtMs).toISOString())}`,
+      source: "cron",
+      sourceId: job.id,
+      agentId: job.agentId ?? options.agentId,
+      goal: `cron ${job.id} paused`,
+      content,
+      receivedAt: entry.autoDisabledAt ?? new Date().toISOString(),
+      ...(job.deliveryTarget ? { deliveryTarget: job.deliveryTarget } : {})
+    },
+    ...(options.runtime?.sender ? { sender: options.runtime.sender } : {}),
+    ...(options.writeRun ? { writeRun: options.writeRun } : {})
+  });
+}
+
+function normalizeHealth(value: unknown): INeonCronJobHealth {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return emptyHealth;
+  }
+  const jobsRaw = (value as Record<string, unknown>)["jobs"];
+  if (typeof jobsRaw !== "object" || jobsRaw === null || Array.isArray(jobsRaw)) {
+    return emptyHealth;
+  }
+  const jobs: Record<string, INeonCronJobHealthEntry> = {};
+  for (const [id, raw] of Object.entries(jobsRaw as Record<string, unknown>)) {
+    const entry = normalizeEntry(raw);
+    if (entry) {
+      jobs[id] = entry;
+    }
+  }
+  return { version: 1, jobs };
+}
+
+function normalizeEntry(value: unknown): INeonCronJobHealthEntry | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const definitionAtMs = record["definitionAtMs"];
+  const consecutiveFailures = record["consecutiveFailures"];
+  if (
+    typeof definitionAtMs !== "number" ||
+    !Number.isFinite(definitionAtMs) ||
+    typeof consecutiveFailures !== "number" ||
+    !Number.isInteger(consecutiveFailures) ||
+    consecutiveFailures < 1
+  ) {
+    return undefined;
+  }
+  const backoffUntil = readIsoTime(record["backoffUntil"]);
+  const autoDisabledAt = readIsoTime(record["autoDisabledAt"]);
+  const lastFailure = typeof record["lastFailure"] === "string" ? record["lastFailure"] : undefined;
+  return {
+    definitionAtMs,
+    consecutiveFailures,
+    ...(backoffUntil ? { backoffUntil } : {}),
+    ...(lastFailure ? { lastFailure } : {}),
+    ...(autoDisabledAt ? { autoDisabledAt } : {})
+  };
+}
+
+function readIsoTime(value: unknown): string | undefined {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+function sanitizeRunIdPart(value: string): string {
+  const normalized = value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+  return normalized.length > 0 ? normalized : "unknown";
+}

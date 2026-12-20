@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Made the cron daemon run a missed job once, for its latest window, and skip
+  windows older than 24 h, instead of replaying every window after downtime; a
+  `NO_REPLY` answer now ends the turn silently, failed turns back off (1, 5, 15,
+  60 min) and the fifth in a row pauses the job with one Canary-gated notice to
+  its owner, and an unconfirmed post is never sent again.
 - Gave cron jobs an IANA time zone (default `NEON_CRON_TIME_ZONE`, else UTC),
   one-shot `at:` dates, their own prompt and agent, wall-clock active hours, a
   quiet flag, and the onboarding owner; `cron-add` takes them as flags. Zoned

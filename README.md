@@ -413,6 +413,17 @@ A cron expression runs on the wall clock of its zone, also across a DST change;
 `NEON_CRON_TIME_ZONE`, else UTC. Jobs stored before zones existed keep their
 UTC schedule. `cron-next-run "<expr>" --tz <zone>` previews the next runs.
 
+A due window runs at most once. After downtime a job runs once, for its latest
+missed window; a window older than 24 hours is skipped, and so is a one-shot
+whose time passed more than 24 hours ago. A turn that answers exactly
+`NO_REPLY` ends silently: the run is recorded, nothing is posted. A failed turn
+backs the job off for 1, 5, 15, then 60 minutes; the fifth failure in a row
+pauses it and leaves one notice for its owner in the job's channel, through
+the same Canary-gated delivery as every scheduled post. `cron-enable <id>` (or
+any other change to the job) resumes it with a fresh count. A post whose
+delivery was not confirmed counts as a failure and is never sent again; check
+the channel. The counts live in `state/automation/cron-job-health.json`.
+
 ## Development
 
 ```bash

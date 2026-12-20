@@ -162,6 +162,58 @@ export function computeNeonNextRunAtMs(
   }
 }
 
+/** A missed window older than this is skipped instead of run late. */
+export const neonCronMaxCatchUpMs = 24 * HOUR_MS;
+
+export interface INeonCronDueWindow {
+  /** The latest scheduled time in (`afterMs`, `nowMs`] that is at most `maxCatchUpMs` old. */
+  readonly dueAtMs?: number;
+  /** The first scheduled time after `nowMs`. */
+  readonly nextAtMs?: number;
+}
+
+/**
+ * Which window a schedule runs for at `nowMs`, given the last window that ran
+ * (or the anchor it counts from). After downtime only the most recent missed
+ * window runs; earlier ones are passed over, and a window older than
+ * `maxCatchUpMs` does not run at all. Without a due window, `nextAtMs` is the
+ * first one ahead.
+ */
+export function resolveNeonCronDueWindow(
+  schedule: string,
+  afterMs: number,
+  nowMs: number,
+  zone: INeonCronScheduleZone = {},
+  maxCatchUpMs: number = neonCronMaxCatchUpMs
+): INeonCronDueWindow {
+  const first = computeNeonNextRunAtMs(schedule, afterMs, zone);
+  if (first === undefined || first > nowMs) {
+    return first === undefined ? {} : { nextAtMs: first };
+  }
+  const floorMs = nowMs - Math.max(0, maxCatchUpMs);
+  const parsed = parseNeonCronSchedule(schedule);
+  if (parsed.kind === "interval") {
+    const latest = first + Math.floor((nowMs - first) / parsed.intervalMs) * parsed.intervalMs;
+    const next = latest + parsed.intervalMs;
+    return latest >= floorMs ? { dueAtMs: latest, nextAtMs: next } : { nextAtMs: next };
+  }
+  let slot = first >= floorMs ? first : computeNeonNextRunAtMs(schedule, floorMs - 1, zone);
+  if (slot === undefined || slot > nowMs) {
+    return slot === undefined ? {} : { nextAtMs: slot };
+  }
+  // Slots are at least a minute apart, so the walk across the catch-up window is bounded.
+  const maxSlots = Math.ceil(Math.max(0, maxCatchUpMs) / MINUTE_MS) + 1;
+  for (let step = 0; step < maxSlots; step += 1) {
+    const next = computeNeonNextRunAtMs(schedule, slot, zone);
+    if (next === undefined || next > nowMs) {
+      return next === undefined ? { dueAtMs: slot } : { dueAtMs: slot, nextAtMs: next };
+    }
+    slot = next;
+  }
+  const next = computeNeonNextRunAtMs(schedule, nowMs, zone);
+  return next === undefined ? { dueAtMs: slot } : { dueAtMs: slot, nextAtMs: next };
+}
+
 /**
  * Is a schedule due at `nowMs` given the last run? A cron/interval job is due
  * when its next scheduled time after the last run is at or before now. A

@@ -1,7 +1,13 @@
 import {
-  computeNeonNextRunAtMs,
-  parseNeonCronSchedule
+  parseNeonCronSchedule,
+  resolveNeonCronDueWindow
 } from "./cronSchedule.js";
+import {
+  describeNeonCronJobAutoDisabled,
+  readNeonCronJobHealth,
+  selectNeonCronJobHealth,
+  type INeonCronJobHealth
+} from "./cronJobHealth.js";
 import {
   projectNeonCronStoreJobs,
   readNeonCronStoreEvents,
@@ -21,6 +27,8 @@ export interface ICreateNeonCronStoreAutomationSnapshotOptions {
   readonly evaluateCronJobId?: string;
   readonly forceCronJobId?: string;
   readonly lastRunAtByJobId?: Readonly<Record<string, string>>;
+  /** Failure streaks, backoffs and pauses; read from the project when omitted. */
+  readonly health?: INeonCronJobHealth;
 }
 
 export async function createNeonCronStoreAutomationSnapshot(
@@ -37,7 +45,8 @@ export async function createNeonCronStoreAutomationSnapshot(
   const storeJobs = projectNeonCronStoreJobs(await readNeonCronStoreEvents(projectRoot));
   const runtimeJobs = buildNeonCronStoreAutomationJobs(storeJobs, {
     generatedAt,
-    lastRunAtByJobId: options.lastRunAtByJobId ?? {}
+    lastRunAtByJobId: options.lastRunAtByJobId ?? {},
+    health: options.health ?? (await readNeonCronJobHealth(projectRoot))
   });
   const jobsById = new Map<string, INeonAutomationJob>();
   for (const job of base.jobs) {
@@ -66,6 +75,7 @@ export function buildNeonCronStoreAutomationJobs(
   options: {
     readonly generatedAt: Date;
     readonly lastRunAtByJobId: Readonly<Record<string, string>>;
+    readonly health?: INeonCronJobHealth;
   }
 ): readonly INeonAutomationJob[] {
   return jobs.map((job) => buildNeonCronStoreAutomationJob(job, options));
@@ -76,6 +86,7 @@ function buildNeonCronStoreAutomationJob(
   options: {
     readonly generatedAt: Date;
     readonly lastRunAtByJobId: Readonly<Record<string, string>>;
+    readonly health?: INeonCronJobHealth;
   }
 ): INeonAutomationJob {
   const parsedSchedule = parseNeonCronSchedule(job.schedule);
@@ -89,38 +100,50 @@ function buildNeonCronStoreAutomationJob(
     ...(job.timeZone ? { timeZone: job.timeZone } : {}),
     ...(job.activeHours ? { activeHours: job.activeHours } : {})
   };
-  const nextRunAtMs =
+  const nowMs = options.generatedAt.getTime();
+  // After downtime a job runs once, for its latest missed window; windows older
+  // than 24 hours are skipped and the next one ahead becomes nextRunAt.
+  const window =
     parsedSchedule.kind === "interval"
-      ? computeNeonNextRunAtMs(
-          job.schedule,
-          hasLastRunAt ? lastRunAtMs : options.generatedAt.getTime() - parsedSchedule.intervalMs
-        )
+      ? resolveNeonCronDueWindow(job.schedule, hasLastRunAt ? lastRunAtMs : nowMs - parsedSchedule.intervalMs, nowMs)
       : anchoredOnCreation
-        ? computeNeonNextRunAtMs(job.schedule, hasLastRunAt ? lastRunAtMs : job.createdAtMs, zone)
+        ? resolveNeonCronDueWindow(job.schedule, hasLastRunAt ? lastRunAtMs : job.createdAtMs, nowMs, zone)
         : hasLastRunAt
-          ? computeNeonNextRunAtMs(job.schedule, lastRunAtMs)
-          : undefined;
+          ? resolveNeonCronDueWindow(job.schedule, lastRunAtMs, nowMs)
+          : {};
+  const nextRunAtMs = window.dueAtMs ?? window.nextAtMs;
   const intervalMinutes =
     parsedSchedule.kind === "interval" ? Math.max(1, Math.round(parsedSchedule.intervalMs / 60_000)) : undefined;
   const oneShotDone = parsedSchedule.kind === "at" && hasLastRunAt && nextRunAtMs === undefined;
+  const oneShotMissed = parsedSchedule.kind === "at" && !hasLastRunAt && nextRunAtMs === undefined;
+  const health = selectNeonCronJobHealth(options.health, job);
+  const paused = health?.autoDisabledAt !== undefined;
+  const backoffUntil = !paused && health?.backoffUntil && Date.parse(health.backoffUntil) > nowMs
+    ? health.backoffUntil
+    : undefined;
 
   return {
     id: job.id,
     kind: "cron",
     label: job.label,
-    state: job.enabled ? "ready" : "disabled",
+    state: job.enabled && !paused ? "ready" : "disabled",
     policy: "operator-approval-required",
     schedule: job.schedule,
     ...(job.timeZone ? { timeZone: job.timeZone } : {}),
     ...(intervalMinutes !== undefined ? { intervalMinutes } : {}),
     ...(hasLastRunAt && lastRunAt ? { lastRunAt } : {}),
     ...(nextRunAtMs !== undefined ? { nextRunAt: new Date(nextRunAtMs).toISOString() } : {}),
+    ...(backoffUntil ? { backoffUntil } : {}),
     source: "cron-store",
-    summary: oneShotDone
+    summary: health && paused
+      ? describeNeonCronJobAutoDisabled(job, health)
+      : oneShotDone
       ? "Operator-defined one-shot job; it ran for its time and is done."
-      : job.deliveryTarget
-        ? "Operator-defined cron job with a delivery target; outbound remains subject to the Canary policy."
-        : "Operator-defined cron job; default execution remains a terminal shadow marker."
+      : oneShotMissed
+        ? "Operator-defined one-shot job; its time passed more than 24 h ago without a run, so it was skipped."
+        : job.deliveryTarget
+          ? "Operator-defined cron job with a delivery target; outbound remains subject to the Canary policy."
+          : "Operator-defined cron job; default execution remains a terminal shadow marker."
   };
 }
 

@@ -9837,7 +9837,7 @@ async function runCronDaemonRun(): Promise<string> {
       const outcome = await service.tickOnce();
       created += outcome.execution.createdRunCount;
       process.stdout.write(
-        `tick ${outcome.state.tickCount}: due=${outcome.tick.tick.emitted.length} catchup=${outcome.tick.catchup.length} created=${outcome.execution.createdRunCount} executed=${outcome.execution.executedRunCount} failed=${outcome.execution.failedRunCount} retries=${outcome.execution.retryCount} delivered=${outcome.execution.deliveredRunCount} (total ${outcome.state.createdRunsTotal})\n`
+        `tick ${outcome.state.tickCount}: due=${outcome.tick.tick.emitted.length} catchup=${outcome.tick.catchup.length} created=${outcome.execution.createdRunCount} executed=${outcome.execution.executedRunCount} failed=${outcome.execution.failedRunCount} retries=${outcome.execution.retryCount} delivered=${outcome.execution.deliveredRunCount} silent=${outcome.execution.silentRunCount} uncertain=${outcome.execution.uncertainRunCount}${outcome.autoDisabledJobIds.length > 0 ? ` paused=${outcome.autoDisabledJobIds.join(",")}` : ""} (total ${outcome.state.createdRunsTotal})\n`
       );
     }
     await service.stop();

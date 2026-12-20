@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { dirname, join, resolve } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
@@ -9,8 +12,15 @@ import {
 } from "./cronDaemonRuntime.js";
 import {
   executeNeonCronRunIntents,
+  neonCronDefaultAgentId,
   type INeonCronExecutionResult
 } from "./cronRunExecutor.js";
+import {
+  notifyNeonCronJobAutoDisabled,
+  readNeonCronJobHealth,
+  recordNeonCronJobOutcomes,
+  writeNeonCronJobHealth
+} from "./cronJobHealth.js";
 import { createNeonCronStoreAutomationSnapshot } from "./cronStoreSnapshot.js";
 import {
   projectNeonCronStoreJobs,
@@ -52,6 +62,8 @@ export interface INeonCronDaemonTickOutcome {
   readonly tick: INeonCronDaemonTickResult;
   readonly execution: INeonCronExecutionResult;
   readonly state: INeonCronDaemonLiveState;
+  /** Jobs this tick paused after too many failures in a row; each owner was notified once. */
+  readonly autoDisabledJobIds: readonly string[];
 }
 
 export interface INeonCronDaemonService {
@@ -69,7 +81,6 @@ export interface ICreateNeonCronDaemonServiceOptions {
   readonly now?: () => Date;
   readonly cursorPath?: string;
   readonly livePath?: string;
-  readonly maxCatchupPerJob?: number;
   readonly unrefTimer?: boolean;
   readonly agentId?: string;
   readonly workspaceNotesGate?: INeonWorkspaceNotesGate;
@@ -150,6 +161,7 @@ export function createNeonCronDaemonService(
 
   async function tickOnce(): Promise<INeonCronDaemonTickOutcome> {
     const tickNow = now();
+    const health = await readNeonCronJobHealth(options.projectRoot);
     const tick = await runNeonCronDaemonTick({
       cursorPath,
       gate,
@@ -160,10 +172,12 @@ export function createNeonCronDaemonService(
             createSnapshot: ({ now: snapshotNow, previousCursor }) =>
               createNeonCronStoreAutomationSnapshot(options.projectRoot, {
                 generatedAt: snapshotNow,
-                lastRunAtByJobId: previousCursor.emitted
+                lastRunAtByJobId: previousCursor.emitted,
+                health
               })
           }),
-      ...(options.maxCatchupPerJob !== undefined ? { maxCatchupPerJob: options.maxCatchupPerJob } : {})
+      // A due window runs at most once: missed windows are never back-filled.
+      maxCatchupPerJob: 0
     });
     const jobs = options.agentRuntime?.gate.enabled
       ? projectNeonCronStoreJobs(await readNeonCronStoreEvents(options.projectRoot))
@@ -177,6 +191,27 @@ export function createNeonCronDaemonService(
       ...(jobs ? { jobs } : {}),
       ...(options.writeRun ? { writeRun: options.writeRun } : {})
     });
+
+    // Failure bookkeeping exists only where agents run; shadow markers never fail.
+    const autoDisabledJobIds: string[] = [];
+    if (jobs) {
+      const recorded = recordNeonCronJobOutcomes(health, jobs, execution.outcomes, tickNow.getTime());
+      // Notice first: if the process dies before the state write, the repeat
+      // pause reuses the notice's run id and its receipt keeps it to one post.
+      for (const disabled of recorded.autoDisabled) {
+        await notifyNeonCronJobAutoDisabled({
+          projectRoot: options.projectRoot,
+          disabled,
+          agentId: options.agentId ?? neonCronDefaultAgentId,
+          ...(options.agentRuntime ? { runtime: options.agentRuntime } : {}),
+          ...(options.writeRun ? { writeRun: options.writeRun } : {})
+        });
+        autoDisabledJobIds.push(disabled.job.id);
+      }
+      if (recorded.changed) {
+        await writeNeonCronJobHealth(options.projectRoot, recorded.health);
+      }
+    }
 
     state = {
       ...state,
@@ -193,7 +228,7 @@ export function createNeonCronDaemonService(
       deliveredRunsTotal: state.deliveredRunsTotal + execution.deliveredRunCount
     };
     await writeNeonCronDaemonLiveState(livePath, state);
-    return { tick, execution, state };
+    return { tick, execution, state, autoDisabledJobIds };
   }
 
   async function start(): Promise<void> {
