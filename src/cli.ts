@@ -10,6 +10,8 @@ import { text as readStreamText } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
 import { runNeonSummaryQualityCheck } from "./indexer/summaryQualityCli.js";
+import { runNeonSlackTap } from "./gateway/slackTap.js";
+import { resolveNeonSlackTapConfig } from "./gateway/slackTapConfig.js";
 
 import { ThreadAutoArchiveDuration, type ChatInputCommandInteraction, type Message } from "discord.js";
 import WebSocket, { type RawData as WsRawData } from "ws";
@@ -136,6 +138,10 @@ import {
   renderNeonNodeFileWriteReport,
   createNeonCutoverGateSnapshot,
   createNeonDoctorSnapshot,
+  createNeonServiceAuditSnapshot,
+  renderNeonServiceAuditReport,
+  resolveNeonServiceAuditTargets,
+  type INeonServiceAuditTargets,
   createNeonActivitySnapshot,
   createNeonAgentsSnapshot,
   createNeonChatSnapshot,
@@ -164,6 +170,11 @@ import {
   renderNeonTypingStartGuardReport,
   resolveNeonDeliveryDrainGate,
   createNeonInFlightRunRegistry,
+  resolveNeonRunStallWatchdogConfig,
+  withNeonRunStallWatchdog,
+  evaluateNeonRunStallWatchdogSmoke,
+  renderNeonRunStallWatchdogSmokeReport,
+  runNeonRunStallWatchdogSmoke,
   createNeonSessionActorQueue,
   createNeonDiscordRunControl,
   createNeonDiscordProgressCardRuntime,
@@ -930,6 +941,11 @@ const commands: Record<string, ICommand> = {
     description: "Connect a Discord bot as a shadow-only tap without sending replies.",
     run: runDiscordShadowTap
   },
+  "slack-tap": {
+    description:
+      "Connect a Slack app over Socket Mode as a shadow tap. Replies only with NEON_SLACK_TAP_REPLY and an armed canary for the channel.",
+    run: runSlackTap
+  },
   "discord-ingress-codex-live-smoke": {
     description:
       "Opt-in live smoke: send one private Discord canary message, ingest it through the real tap, and run the Codex harness. Requires NEON_DISCORD_INGRESS_CODEX_LIVE_SMOKE=ready.",
@@ -1014,6 +1030,11 @@ const commands: Record<string, ICommand> = {
   "run-lifecycle-smoke": {
     description: "Drive the gated in-flight run lifecycle (start/stop/end) without mutating the run store.",
     run: runRunLifecycleSmoke
+  },
+  "run-stall-watchdog-smoke": {
+    description:
+      "Drive one Discord message through the tap against a hanging fake harness: card warning, stall abort, exactly one recovery turn, one reply; then a hung recovery ending failed. Fake clock, nothing sent.",
+    run: runRunStallWatchdogSmoke
   },
   "run-lifecycle-harness-smoke": {
     description:
@@ -1667,6 +1688,11 @@ const commands: Record<string, ICommand> = {
     description: "Run Neonika Doctor against local Gateway state.",
     run: runDoctorSmoke
   },
+  "service-audit": {
+    description:
+      "Read-only audit of the services Neonika installs (runtime LaunchAgent and node runner on macOS, the runtime unit in the systemd user manager on Linux): crash loops, non-executable programs, failed runs. Never restarts or edits a service. --json prints the snapshot; --config-root picks the runtime-service manifest.",
+    run: runServiceAudit
+  },
   "doctor-fix-smoke": {
     description:
       "Exercise the gated doctor --fix permission tightening against an isolated temp file. Default-off: blocked unless NEON_DOCTOR_FIX_ENABLED; when armed, chmod 0644 -> 0600 (content untouched) and roll back to the captured mode.",
@@ -1999,6 +2025,36 @@ function getDiscordTapClientPool(): CodexAppServerClientPool {
   });
 
   return discordTapClientPool;
+}
+
+async function runRunStallWatchdogSmoke(): Promise<string> {
+  const sections: string[] = [];
+  const failures: string[] = [];
+  for (const recoveryHangs of [false, true]) {
+    const report = await runNeonRunStallWatchdogSmoke({ recoveryHangs });
+    sections.push(renderNeonRunStallWatchdogSmokeReport(report, recoveryHangs));
+    failures.push(...evaluateNeonRunStallWatchdogSmoke(report, recoveryHangs));
+  }
+  if (failures.length > 0) {
+    throw new Error(`Run stall watchdog smoke failed: ${failures.join("; ")}`);
+  }
+  return [...sections, "", "Verdict: pass"].join("\n\n");
+}
+
+// Discord tap harnesses share one app-server per start options, so a fresh
+// lease reaches the process that owns the tracked turn.
+async function interruptDiscordTapCodexTurn(
+  record: Pick<INeonInFlightRunRecord, "threadId" | "turnId">
+): Promise<void> {
+  const lease = await getDiscordTapClientPool().acquire(await createLocalAppServerStartOptions());
+  try {
+    await interruptCodexTurn(lease.client, {
+      threadId: record.threadId,
+      turnId: record.turnId
+    });
+  } finally {
+    await lease.release();
+  }
 }
 
 function renderHelp(): string {
@@ -5211,6 +5267,35 @@ async function runDeliveryDispatchSmoke(): Promise<string> {
   }
 }
 
+/**
+ * Slack counterpart of the Discord tap: same harness and memory, reached over
+ * Socket Mode. Tokens come from the environment only; the per-event logic and
+ * the socket wiring live in gateway/slackTap.ts.
+ */
+async function runSlackTap(): Promise<undefined> {
+  const config = resolveNeonSlackTapConfig(process.env);
+  const harness =
+    config.harnessMode === "dry"
+      ? createDryRunHarness()
+      : createDiscordTapWatchedHarness(createNeonInFlightRunRegistry({ gate: resolveNeonInFlightRunGate() }));
+  const roster = await loadNeonAgentProfiles(process.cwd());
+  const stop = new AbortController();
+  process.once("SIGTERM", () => stop.abort());
+  process.once("SIGINT", () => stop.abort());
+
+  await runNeonSlackTap({
+    config,
+    projectRoot: process.cwd(),
+    env: process.env,
+    harness,
+    resolveMemory: createDiscordMemoryResolver(roster.profiles),
+    agentProfiles: roster.profiles,
+    signal: stop.signal,
+    log: (line) => console.log(line)
+  });
+  return undefined;
+}
+
 async function runDiscordShadowTap(): Promise<undefined> {
   const configRoot = readFlagValue(process.argv.slice(3), "--config-root");
   const setupConfig = await readNeonSetupConfig(configRoot);
@@ -5262,20 +5347,11 @@ async function runDiscordShadowTap(): Promise<undefined> {
   const runControl = createNeonDiscordRunControl({
     inFlightRuns,
     sessionQueue,
-    interruptRun: async (record) => {
-      const startOptions = await createLocalAppServerStartOptions();
-      const lease = await getDiscordTapClientPool().acquire(startOptions);
-      try {
-        await interruptCodexTurn(lease.client, {
-          threadId: record.threadId,
-          turnId: record.turnId
-        });
-      } finally {
-        await lease.release();
-      }
-    }
+    interruptRun: interruptDiscordTapCodexTurn
   });
-  const harness = await createDiscordTapHarness(harnessMode, lifecycleGate, inFlightRuns);
+  const harness = harnessMode === "codex"
+    ? createDiscordTapWatchedHarness(inFlightRuns)
+    : await createDiscordTapHarness(harnessMode, lifecycleGate, inFlightRuns);
   const harnessRegistry = await createDiscordTapHarnessRegistry(harness, lifecycleGate, inFlightRuns);
   const writeLiveRun = harnessMode === "codex" && lifecycleGate.enabled ? writeNeonGatewayRunLatest : undefined;
   // Read the roster once for the life of the tap. Re-reading per message would
@@ -5460,7 +5536,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
     const agent = resolveNeonAgentAttachment(message.agentId, tapRoster.profiles);
     if (capacityGate && (agent?.runtime ?? "codex") === "codex") {
       const decision = resolveNeonDiscordCapacityDecision(message);
-      return createDiscordCodexTapHarness(
+      return createDiscordTapWatchedHarness(
         inFlightRuns,
         neonDiscordCapacityRuntimes[decision.tier],
         decision.tier !== "sol"
@@ -5695,7 +5771,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
         if (createNeonDiscordCapacityFingerprint(envelope) !== input.fingerprint) {
           throw new Error("Original Discord message changed after the capacity prompt");
         }
-        const selectedHarness = createDiscordCodexTapHarness(inFlightRuns, input.runtime, false);
+        const selectedHarness = createDiscordTapWatchedHarness(inFlightRuns, input.runtime, false);
         const deliveryTarget = {
           channel: "discord" as const,
           accountId: envelope.accountId,
@@ -6957,7 +7033,7 @@ async function createDiscordTapHarnessRegistry(
     codex:
       baseHarness.id === "codex-app-server"
         ? baseHarness
-        : createDiscordCodexTapHarness(inFlightRuns),
+        : createDiscordTapWatchedHarness(inFlightRuns),
     claude: baseHarness.id === "claude-cli" ? baseHarness : createDiscordClaudeTapHarness()
   };
 }
@@ -6995,6 +7071,20 @@ function createDiscordCodexTapHarness(
         }
       }
     : harness;
+}
+
+// Codex runs the Discord tap and its scheduled agent runs answer through.
+// WhatsApp, Workboard, shadow-run and the live smokes keep the plain harness.
+function createDiscordTapWatchedHarness(
+  inFlightRuns: INeonInFlightRunRegistry,
+  override: Pick<INeonDiscordCapacityRuntime, "model" | "effort"> | undefined = undefined,
+  enableCapacityUpgradeRequests = false
+): ICodexHarness {
+  return withNeonRunStallWatchdog(createDiscordCodexTapHarness(inFlightRuns, override, enableCapacityUpgradeRequests), {
+    config: resolveNeonRunStallWatchdogConfig(process.env),
+    inFlightRuns,
+    interruptRun: interruptDiscordTapCodexTurn
+  });
 }
 
 function createDiscordClaudeTapHarness(
@@ -7094,7 +7184,7 @@ function createDiscordHarnessForRuntimeSelection(
     if (!runtime) {
       throw new Error("Selected Codex runtime is no longer present in the live catalog");
     }
-    return createDiscordCodexTapHarness(inFlightRuns, runtime, false);
+    return createDiscordTapWatchedHarness(inFlightRuns, runtime, false);
   }
   return createDiscordClaudeTapHarness({
     model: selection.model,
@@ -12345,12 +12435,28 @@ async function runNodesSmoke(): Promise<string> {
 
 async function runDoctorSmoke(): Promise<string> {
   const snapshot = await createNeonDoctorSnapshot(process.cwd(), {
-    includeMemoryStatus: true
+    includeMemoryStatus: true,
+    serviceAudit: { targets: await resolveServiceAuditCliTargets() }
   });
 
   return process.argv.includes("--explain")
     ? renderNeonDoctorExplainReport(snapshot)
     : renderNeonDoctorReport(snapshot);
+}
+
+async function runServiceAudit(): Promise<string> {
+  const snapshot = await createNeonServiceAuditSnapshot({ targets: await resolveServiceAuditCliTargets() });
+
+  return process.argv.includes("--json")
+    ? JSON.stringify(snapshot, null, 2)
+    : renderNeonServiceAuditReport(snapshot);
+}
+
+async function resolveServiceAuditCliTargets(): Promise<INeonServiceAuditTargets> {
+  return await resolveNeonServiceAuditTargets({
+    platform: platform(),
+    configRoot: resolveNeonSetupPaths(readFlagValue(process.argv.slice(3), "--config-root")).configRoot
+  });
 }
 
 async function runDoctorFixSmoke(): Promise<string> {
@@ -14662,6 +14768,7 @@ function resolveContextChannel(value: string | undefined): TNeonChannel {
     case "discord":
     case "telegram":
     case "whatsapp":
+    case "slack":
     case "webchat":
     case "device":
       return value;

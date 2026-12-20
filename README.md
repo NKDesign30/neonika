@@ -177,6 +177,7 @@ they start a real server, exercise a real path, and print what happened.
 node dist/src/cli.js gateway-api-smoke        # HTTP gateway, start to teardown
 node dist/src/cli.js mission-control-ui-smoke # dashboard renders
 node dist/src/cli.js doctor-smoke             # every health check
+node dist/src/cli.js service-audit            # crash loops of the installed services
 node dist/src/cli.js tui                      # read-only terminal dashboard
 ```
 
@@ -302,6 +303,31 @@ NEON_DISCORD_ALLOWED_GUILDS=...
 NEON_DISCORD_ALLOWED_CHANNELS=...
 node dist/src/cli.js discord-shadow-tap
 ```
+
+Slack connects the same way over Socket Mode, so it needs no public URL. Create
+a Slack app with Socket Mode on, subscribe it to `app_mention` and the
+`message.*` events you want, and give it an app-level token with
+`connections:write`. The bot token needs `chat:write` plus the read scopes for
+those events (`app_mentions:read`, `channels:history`, `im:history`). Every
+allowlist is required and takes ids only; a sender who is not listed never
+starts a run:
+
+```bash
+NEON_SLACK_BOT_TOKEN=xoxb-...
+NEON_SLACK_APP_TOKEN=xapp-...
+NEON_SLACK_ALLOWED_TEAMS=...
+NEON_SLACK_ALLOWED_CHANNELS=...
+NEON_SLACK_ALLOWED_USERS=...
+node dist/src/cli.js slack-tap
+```
+
+The tap records a terminal run for every admitted message and answers in the
+message's thread only when `NEON_SLACK_TAP_REPLY=1` is set and outbound is armed
+for that channel (`arm-outbound`, with the channel in
+`NEON_CUTOVER_CANARY_CHANNELS`). It reads the arming on every reply, so
+`disarm-outbound` silences a running tap. `NEON_SLACK_TAP_HARNESS=codex` swaps
+the dry harness for Codex; `NEON_SLACK_REPLY_PLACEMENT=channel` answers in the
+channel instead of a thread.
 
 The agent registry ships built-in profiles and layers an optional operator
 roster over them. Drop a `config/agents.json` next to the project root — an

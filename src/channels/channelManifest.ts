@@ -10,8 +10,8 @@
  * pull in live transports, monitors, and web login).
  *
  * Why static manifests: the project's shadow contract keeps outbound delivery
- * suppressed even for wired inbound transports. Discord and WhatsApp have real
- * shadow taps; Telegram/Slack/Matrix/Teams remain gated capabilities. This file is the source of truth
+ * suppressed even for wired inbound transports. Discord, Slack and WhatsApp have
+ * real shadow taps; Telegram/Matrix/Teams remain gated capabilities. This file is the source of truth
  * for "what channels exist and what they can do", consumed by the channel
  * registry, route inspection, Doctor, and Mission Control.
  */
@@ -27,16 +27,16 @@ export type TNeonChannelPlatform =
 
 /**
  * Live posture of a channel. `live` means a real inbound transport is wired and
- * exercised (Discord shadow tap). `gated` means the capability is inventoried
+ * exercised (Discord, Slack and WhatsApp shadow taps). `gated` means the capability is inventoried
  * but intentionally not connected — no login, no inbound, no send.
  */
 export type TNeonChannelLiveStatus = "live" | "gated";
 
 /**
- * Inbound transport binding. Discord and WhatsApp have real adapters; every
- * other platform is `manifest-only` until a future, separately-approved slice.
+ * Inbound transport binding. Discord, Slack and WhatsApp have real adapters;
+ * every other platform is `manifest-only` until a future, separately-approved slice.
  */
-export type TNeonChannelTransport = "discord.js" | "baileys" | "manifest-only";
+export type TNeonChannelTransport = "discord.js" | "baileys" | "slack-socket-mode" | "manifest-only";
 
 /** How a platform names its top-level, account-scoped container. */
 export type TNeonChannelWorkspaceScope =
@@ -49,11 +49,13 @@ export type TNeonChannelWorkspaceScope =
 
 /**
  * Login posture. Discord uses a bot session, WhatsApp uses an explicit terminal
- * linked-device QR, and every gated platform is pinned to `no-new-login`.
+ * linked-device QR, Slack reads a bot token and an app-level token from the
+ * environment, and every gated platform is pinned to `no-new-login`.
  */
 export type TNeonChannelLoginPolicy =
   | "existing-discord-session"
   | "linked-device-qr"
+  | "slack-app-tokens"
   | "no-new-login";
 
 /** Inbound message-handling capabilities a platform exposes. */
@@ -190,17 +192,28 @@ export const neonChannelManifests: readonly INeonChannelManifest[] = Object.free
   {
     id: "slack",
     label: "Slack",
-    blurb: "Gated manifest: channels, DMs, commands, and app events.",
-    liveStatus: "gated",
-    transport: "manifest-only",
+    blurb: "Live allowlisted Slack app over Socket Mode; replies only when the canary is armed.",
+    liveStatus: "live",
+    transport: "slack-socket-mode",
     workspaceScope: "workspace",
     markdownCapable: true,
     requiresLogin: true,
-    loginPolicy: "no-new-login",
+    loginPolicy: "slack-app-tokens",
     allowlistSupported: true,
     mentionPolicySupported: true,
-    inbound: richInbound,
-    outbound: richOutbound,
+    inbound: {
+      messages: true,
+      mentions: true,
+      threads: true,
+      slashCommands: false,
+      attachments: false
+    },
+    outbound: {
+      text: true,
+      attachments: false,
+      reactions: false,
+      threads: true
+    },
     referenceImplementation: "extensions/slack/openclaw.plugin.json"
   },
   {

@@ -196,6 +196,17 @@ export interface INeonRuntimeServiceEnvironmentLoadResult {
   readonly secretValuesReported: false;
 }
 
+export interface INeonRuntimeServiceInstalledLabel {
+  readonly label: string;
+  readonly manager: "launchd" | "systemd";
+  /**
+   * `manifest`: recorded by the last install; `default`: nothing recorded for
+   * this config root; `manifest-invalid`: a manifest that could not be trusted,
+   * so the default label.
+   */
+  readonly source: "manifest" | "default" | "manifest-invalid";
+}
+
 export interface IProbeNeonRuntimeServiceHealthOptions {
   readonly attempts?: number;
   readonly retryDelayMs?: number;
@@ -291,6 +302,40 @@ export function createNeonRuntimeServicePlan(
       shellUsed: false
     }
   };
+}
+
+/**
+ * The label the runtime service is installed under for a config root: the one
+ * `install` recorded in its private manifest, else the default for the
+ * platform's supervisor. Read-only; undefined where no supervisor is supported.
+ */
+export async function resolveNeonRuntimeServiceInstalledLabel(
+  configRoot: string,
+  platform: string
+): Promise<INeonRuntimeServiceInstalledLabel | undefined> {
+  const manager = resolveManager(platform);
+  if (manager === "unsupported") {
+    return undefined;
+  }
+  const fallback = { label: resolveServiceLabel(manager), manager } as const;
+  try {
+    const content = await readOptionalPrivateFile(
+      join(resolveRuntimeServiceStateRoot(configRoot), "manifest.json"),
+      "runtime service manifest"
+    );
+    if (content === undefined) {
+      return { ...fallback, source: "default" };
+    }
+    const parsed: unknown = JSON.parse(content);
+    if (!isRecord(parsed) || parsed["manager"] !== manager || typeof parsed["label"] !== "string") {
+      return { ...fallback, source: "manifest-invalid" };
+    }
+    return { label: resolveServiceLabel(manager, parsed["label"]), manager, source: "manifest" };
+  } catch {
+    // Unparseable JSON, a manifest that is not a private file, or a label the
+    // installer would have refused: audit the default instead of guessing.
+    return { ...fallback, source: "manifest-invalid" };
+  }
 }
 
 export function createNeonRuntimeServiceExecutor(): INeonRuntimeServiceExecutor {
@@ -840,13 +885,16 @@ function resolveServiceLabel(manager: TNeonRuntimeServiceManager, configuredLabe
   return label;
 }
 
+function resolveRuntimeServiceStateRoot(configRoot: string): string {
+  return join(resolve(configRoot), "state", "runtime-service");
+}
+
 function resolveServicePaths(
   options: ICreateNeonRuntimeServicePlanOptions,
   manager: TNeonRuntimeServiceManager,
   label: string
 ): INeonRuntimeServicePaths {
-  const configRoot = resolve(options.configRoot);
-  const stateRoot = join(configRoot, "state", "runtime-service");
+  const stateRoot = resolveRuntimeServiceStateRoot(options.configRoot);
   const definitionPath =
     manager === "launchd"
       ? join(resolve(options.homeDir), "Library", "LaunchAgents", `${label}.plist`)

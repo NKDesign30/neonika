@@ -198,6 +198,57 @@ export {
   type INeonWhatsAppTapLock
 } from "./channels/whatsappTapLock.js";
 export {
+  adaptSlackEventToChannelInbound,
+  decideNeonSlackInbound,
+  normalizeNeonSlackContent,
+  parseNeonSlackMessageEvent,
+  type INeonSlackInboundPolicy,
+  type INeonSlackMessageEvent
+} from "./channels/slackInbound.js";
+export {
+  resolveNeonSlackTapConfig,
+  type INeonSlackTapConfig,
+  type TNeonSlackReplyPlacement
+} from "./gateway/slackTapConfig.js";
+export { chunkNeonSlackReply, formatNeonSlackMrkdwn } from "./gateway/slackReplyFormat.js";
+export {
+  createNeonSlackGatewayMessage,
+  dispatchNeonSlackMessage,
+  resolveSlackThreadTs,
+  type INeonSlackDispatchDependencies,
+  type INeonSlackDispatchInput,
+  type INeonSlackDispatchResult,
+  type INeonSlackReplyTransport,
+  type TNeonSlackDispatchState
+} from "./channels/slackChannelDispatch.js";
+export {
+  createNeonSlackReplyTransport,
+  fetchNeonSlackIdentity,
+  openNeonSlackSocketUrl,
+  type INeonSlackIdentity,
+  type INeonSlackWebApiOptions
+} from "./gateway/slackWebApi.js";
+export {
+  createNeonSlackWsSocket,
+  runNeonSlackSocketMode,
+  type INeonSlackSocket,
+  type INeonSlackSocketModeOptions,
+  type TNeonSlackSocketStatus
+} from "./gateway/slackSocketMode.js";
+export {
+  resolveNeonSlackOutboundStage,
+  resolveNeonSlackOutboundStageFromState
+} from "./gateway/slackOutboundGate.js";
+export {
+  assertNeonSlackTapWorkspace,
+  createNeonSlackInboundReplayGuard,
+  createNeonSlackTapEventHandler,
+  runNeonSlackTap,
+  type INeonSlackTapHandlerOptions,
+  type IRunNeonSlackTapOptions,
+  type TNeonSlackTapOutcome
+} from "./gateway/slackTap.js";
+export {
   createNeonAutomationSnapshot,
   evaluateNeonCronRunIntent,
   renderNeonAutomationCronJobReport,
@@ -631,6 +682,39 @@ export {
   type TNeonCloudSyncStorage
 } from "./doctor/stateIntegrity.js";
 export {
+  buildNeonServiceAuditDoctorCheck,
+  createNeonServiceAuditSnapshot,
+  renderNeonServiceAuditReport,
+  resolveNeonServiceAuditChildEnv,
+  type ICreateNeonServiceAuditOptions,
+  type INeonServiceAuditSnapshot,
+  type INeonServiceAuditTargets,
+  type INeonServiceAuditTotals
+} from "./doctor/serviceAudit.js";
+export {
+  classifyNeonServiceRuntime,
+  NEON_SERVICE_AUDIT_TIMEOUT_MS,
+  NEON_SERVICE_CRASH_LOOP_FAIL_RESTARTS,
+  NEON_SERVICE_CRASH_LOOP_WARN_RESTARTS,
+  NEON_SERVICE_LOOP_WINDOW_SECONDS,
+  NEON_SERVICE_RESTART_RATE_WARN_PER_HOUR,
+  type INeonServiceAuditEntry,
+  type INeonServiceCommandOptions,
+  type INeonServiceCommandResult,
+  type INeonServiceExit,
+  type INeonServiceRuntime,
+  type TNeonServiceAuditReason,
+  type TNeonServiceAutoRestart,
+  type TNeonServiceCommandRunner,
+  type TNeonServiceManager
+} from "./doctor/serviceAuditRuntime.js";
+export { parseLaunchctlDisabled } from "./doctor/serviceAuditLaunchd.js";
+export { parseSystemdUnit } from "./doctor/serviceAuditSystemd.js";
+export {
+  resolveNeonServiceAuditTargets,
+  type IResolveNeonServiceAuditTargetsOptions
+} from "./doctor/serviceAuditTargets.js";
+export {
   createNeonOnboardingSnapshot,
   renderNeonOnboardingReport,
   type ICreateNeonOnboardingSnapshotOptions,
@@ -947,6 +1031,7 @@ export {
 } from "./nodes/neonNodeRunner.js";
 export {
   approveNeonNodeRunnerServiceAction,
+  NEON_NODE_RUNNER_SERVICE_LABEL,
   createNeonNodeRunnerServiceActionSnapshot,
   createNeonNodeRunnerServiceCanarySnapshot,
   createNeonNodeRunnerServiceSnapshot,
@@ -2042,6 +2127,37 @@ export {
   type TNeonRunLifecycleDecisionState
 } from "./gateway/inFlightRunRegistry.js";
 export {
+  buildNeonRunStallRecoveryPrompt,
+  classifyNeonRunExternalAction,
+  createNeonRunStallMarkerEvent,
+  decideNeonRunStall,
+  NEON_RUN_STALL_ABORT_MS,
+  NEON_RUN_STALL_INTERRUPT_FAILED_MESSAGE,
+  NEON_RUN_STALL_RECOVERY_FAILED_MESSAGE,
+  NEON_RUN_STALL_RECOVERY_PROMPT,
+  NEON_RUN_STALL_TOOL_ABORT_MS,
+  NEON_RUN_STALL_WARN_MS,
+  NEON_RUN_STALL_WATCHDOG_TOOL_NAME,
+  readNeonRunStallMarker,
+  resolveNeonRunStallWatchdogConfig,
+  withNeonRunStallWatchdog,
+  type INeonRunExternalAction,
+  type INeonRunStallMarker,
+  type INeonRunStallScheduler,
+  type INeonRunStallTurn,
+  type INeonRunStallWatchdogConfig,
+  type INeonRunStallWatchdogOptions,
+  type TNeonRunStallDecision,
+  type TNeonRunStallStage
+} from "./gateway/runStallWatchdog.js";
+export {
+  evaluateNeonRunStallWatchdogSmoke,
+  renderNeonRunStallWatchdogSmokeReport,
+  runNeonRunStallWatchdogSmoke,
+  type INeonRunStallWatchdogSmokeOptions,
+  type INeonRunStallWatchdogSmokeReport
+} from "./gateway/runStallWatchdogSmoke.js";
+export {
   createNeonSessionActorQueue,
   NeonSessionActorQueue,
   NEON_SESSION_ACTOR_QUEUE_DEFAULT_MAX_IDLE_MS,
@@ -2580,6 +2696,7 @@ export {
   renderNeonRuntimeServiceOperationReport,
   renderNeonRuntimeServiceReport,
   resolveNeonRuntimePredecessorCommands,
+  resolveNeonRuntimeServiceInstalledLabel,
   resolveNeonRuntimeServiceMutationGate,
   waitForNeonRuntimeServiceHealthUnavailable,
   type ICreateNeonRuntimeServicePlanOptions,
@@ -2591,6 +2708,7 @@ export {
   type INeonRuntimeServiceEnvironmentLoadResult,
   type IProbeNeonRuntimeServiceHealthOptions,
   type INeonRuntimeServiceHealth,
+  type INeonRuntimeServiceInstalledLabel,
   type INeonRuntimeServiceObservation,
   type INeonRuntimeServiceOperationResult,
   type INeonRuntimeServiceMutationGate,
@@ -2787,6 +2905,7 @@ export type {
   ICodexSessionBinding,
   IMemoryAttachment,
   IMemoryExcerpt,
+  TAgentHarnessTurnState,
   TAgentRuntime,
   TCodexHarnessEvent,
   THarnessRunMode,
@@ -3297,6 +3416,8 @@ export {
   pickNeonProgressLabel,
   progressLineFromHarnessEvent,
   renderNeonDiscordProgressCard,
+  renderNeonDiscordStallRecovery,
+  renderNeonDiscordStallWarning,
   shouldStartNeonDiscordProgressCard,
   type INeonDiscordProgressCardFinishResult,
   type INeonDiscordProgressCardHandle,
