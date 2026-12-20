@@ -198,6 +198,57 @@ export {
   type INeonWhatsAppTapLock
 } from "./channels/whatsappTapLock.js";
 export {
+  adaptSlackEventToChannelInbound,
+  decideNeonSlackInbound,
+  normalizeNeonSlackContent,
+  parseNeonSlackMessageEvent,
+  type INeonSlackInboundPolicy,
+  type INeonSlackMessageEvent
+} from "./channels/slackInbound.js";
+export {
+  resolveNeonSlackTapConfig,
+  type INeonSlackTapConfig,
+  type TNeonSlackReplyPlacement
+} from "./gateway/slackTapConfig.js";
+export { chunkNeonSlackReply, formatNeonSlackMrkdwn } from "./gateway/slackReplyFormat.js";
+export {
+  createNeonSlackGatewayMessage,
+  dispatchNeonSlackMessage,
+  resolveSlackThreadTs,
+  type INeonSlackDispatchDependencies,
+  type INeonSlackDispatchInput,
+  type INeonSlackDispatchResult,
+  type INeonSlackReplyTransport,
+  type TNeonSlackDispatchState
+} from "./channels/slackChannelDispatch.js";
+export {
+  createNeonSlackReplyTransport,
+  fetchNeonSlackIdentity,
+  openNeonSlackSocketUrl,
+  type INeonSlackIdentity,
+  type INeonSlackWebApiOptions
+} from "./gateway/slackWebApi.js";
+export {
+  createNeonSlackWsSocket,
+  runNeonSlackSocketMode,
+  type INeonSlackSocket,
+  type INeonSlackSocketModeOptions,
+  type TNeonSlackSocketStatus
+} from "./gateway/slackSocketMode.js";
+export {
+  resolveNeonSlackOutboundStage,
+  resolveNeonSlackOutboundStageFromState
+} from "./gateway/slackOutboundGate.js";
+export {
+  assertNeonSlackTapWorkspace,
+  createNeonSlackInboundReplayGuard,
+  createNeonSlackTapEventHandler,
+  runNeonSlackTap,
+  type INeonSlackTapHandlerOptions,
+  type IRunNeonSlackTapOptions,
+  type TNeonSlackTapOutcome
+} from "./gateway/slackTap.js";
+export {
   createNeonAutomationSnapshot,
   evaluateNeonCronRunIntent,
   renderNeonAutomationCronJobReport,
@@ -241,10 +292,18 @@ export {
 } from "./automation/cronCommandIngress.js";
 export {
   computeNeonNextRunAtMs,
+  computeNeonNextZonedCronSlot,
   describeNeonCronSchedule,
+  formatNeonZonedWindowKey,
   isNeonCronScheduleDue,
+  isNeonValidTimeZone,
   parseNeonCronSchedule,
+  resolveNeonZonedWallClock,
+  resolveNeonZonedWallClockMs,
   type INeonCronFields,
+  type INeonCronScheduleZone,
+  type INeonZonedCronSlot,
+  type INeonZonedWallClock,
   type TNeonCronSchedule
 } from "./automation/cronSchedule.js";
 export {
@@ -284,6 +343,8 @@ export {
   readNeonCronStoreEvents,
   renderNeonCronDeliveryPreview,
   renderNeonCronStoreJobs,
+  neonCronTimeZoneEnvKey,
+  resolveNeonCronDefaultTimeZone,
   resolveNeonCronMutation,
   resolveNeonCronStoreGate,
   resolveNeonCronStorePath,
@@ -292,6 +353,7 @@ export {
   type INeonCronStoreGate,
   type INeonCronStoreJob,
   type IResolveNeonCronMutationInput,
+  type IResolveNeonCronMutationOptions,
   type TNeonCronJobMutation,
   type TNeonCronMutationResolution,
   type TNeonCronStoreAppendState
@@ -320,6 +382,7 @@ export {
   seekNextActivePhaseDueMs
 } from "./automation/heartbeatSchedule.js";
 export {
+  isNeonWallMinuteWithinActiveHours,
   isWithinNeonHeartbeatActiveHours,
   parseNeonHeartbeatActiveHoursTime,
   type INeonHeartbeatActiveHours

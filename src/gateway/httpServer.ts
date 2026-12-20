@@ -2221,6 +2221,7 @@ const NEON_CHAT_SEND_CHANNELS: readonly TNeonChannel[] = [
   "discord",
   "telegram",
   "whatsapp",
+  "slack",
   "webchat",
   "cli",
   "device"
@@ -2429,6 +2430,7 @@ const neonContextChannelSet = new Set<TNeonChannel>([
   "discord",
   "telegram",
   "whatsapp",
+  "slack",
   "webchat",
   "cli",
   "device"

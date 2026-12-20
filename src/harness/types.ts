@@ -1,7 +1,7 @@
 // Adapted from NK Design's Neon runtime for Neonika.
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
-export type TNeonChannel = "discord" | "telegram" | "whatsapp" | "webchat" | "cli" | "device";
+export type TNeonChannel = "discord" | "telegram" | "whatsapp" | "slack" | "webchat" | "cli" | "device";
 export type THarnessRunMode = "read-only" | "write";
 export type TMemoryAttachmentState = "attached" | "skipped" | "failed";
 export type TAgentRuntime = "codex" | "claude" | "hybrid" | "human-gate";

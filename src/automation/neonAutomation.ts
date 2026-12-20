@@ -29,6 +29,8 @@ export interface INeonAutomationJob {
   readonly state: TNeonAutomationEntryState;
   readonly policy: TNeonAutomationEntryPolicy;
   readonly schedule: string;
+  /** IANA zone the schedule is read in; absent means UTC. */
+  readonly timeZone?: string;
   readonly intervalMinutes?: number;
   readonly lastRunAt?: string;
   readonly nextRunAt?: string;
@@ -231,6 +233,7 @@ export function renderNeonAutomationCronListReport(snapshot: INeonAutomationSnap
       `- ${job.id} [${job.state}]`,
       `policy=${job.policy}`,
       `schedule=${job.schedule}${job.intervalMinutes !== undefined ? `(${job.intervalMinutes}m)` : ""}`,
+      ...(job.timeZone ? [`tz=${job.timeZone}`] : []),
       `next=${job.nextRunAt ?? "none"}`,
       `last=${job.lastRunAt ?? "none"}`,
       `source=${job.source}`
@@ -264,6 +267,7 @@ export function renderNeonAutomationCronJobReport(
     `Label: ${job.label}`,
     `State: ${job.state} / policy=${job.policy}`,
     `Schedule: ${job.schedule}${job.intervalMinutes !== undefined ? ` (${job.intervalMinutes}m)` : ""}`,
+    ...(job.timeZone ? [`Time zone: ${job.timeZone}`] : []),
     `Next run: ${job.nextRunAt ?? "none"}`,
     `Last run: ${job.lastRunAt ?? "none"}`,
     `Source: ${job.source}`,
@@ -525,10 +529,10 @@ function isCronJobDue(job: INeonAutomationJob, evaluatedAt: Date): boolean {
   if (job.schedule === "manual-only") {
     return false;
   }
-  // Real 5-field cron expressions evaluate due-ness from the expression + last
-  // run (UTC). every-<N>m and any other schedule keep the existing precomputed
-  // nextRunAt path unchanged.
-  if (parseNeonCronSchedule(job.schedule).kind === "cron") {
+  // Zone-less 5-field cron expressions (jobs from before zones existed) evaluate
+  // due-ness from the expression + last run (UTC) and wait for a seed. Zoned cron,
+  // one-shot, every-<N>m and any other schedule use the precomputed nextRunAt.
+  if (job.timeZone === undefined && parseNeonCronSchedule(job.schedule).kind === "cron") {
     const lastRunMs = job.lastRunAt ? parseIsoDate(job.lastRunAt)?.getTime() : undefined;
     return isNeonCronScheduleDue(job.schedule, evaluatedAt.getTime(), lastRunMs);
   }

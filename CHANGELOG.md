@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Gave cron jobs an IANA time zone (default `NEON_CRON_TIME_ZONE`, else UTC),
+  one-shot `at:` dates, their own prompt and agent, wall-clock active hours, a
+  quiet flag, and the onboarding owner; `cron-add` takes them as flags. Zoned
+  jobs keep their local time across DST changes; jobs stored before keep their
+  UTC schedule.
+- Made Slack a live channel: `slack-tap` connects over Socket Mode with
+  default-deny team, channel and sender allowlists, records terminal shadow
+  runs, and replies through the Web API only when the tap's reply switch is on
+  and the persisted canary arming allows the channel.
+
 ## [0.6.1] - 2026-08-12
 
 - Aligned the default Retire evidence root with the runtime-service setup root

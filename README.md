@@ -334,6 +334,31 @@ NEON_DISCORD_ALLOWED_CHANNELS=...
 node dist/src/cli.js discord-shadow-tap
 ```
 
+Slack connects the same way over Socket Mode, so it needs no public URL. Create
+a Slack app with Socket Mode on, subscribe it to `app_mention` and the
+`message.*` events you want, and give it an app-level token with
+`connections:write`. The bot token needs `chat:write` plus the read scopes for
+those events (`app_mentions:read`, `channels:history`, `im:history`). Every
+allowlist is required and takes ids only; a sender who is not listed never
+starts a run:
+
+```bash
+NEON_SLACK_BOT_TOKEN=xoxb-...
+NEON_SLACK_APP_TOKEN=xapp-...
+NEON_SLACK_ALLOWED_TEAMS=...
+NEON_SLACK_ALLOWED_CHANNELS=...
+NEON_SLACK_ALLOWED_USERS=...
+node dist/src/cli.js slack-tap
+```
+
+The tap records a terminal run for every admitted message and answers in the
+message's thread only when `NEON_SLACK_TAP_REPLY=1` is set and outbound is armed
+for that channel (`arm-outbound`, with the channel in
+`NEON_CUTOVER_CANARY_CHANNELS`). It reads the arming on every reply, so
+`disarm-outbound` silences a running tap. `NEON_SLACK_TAP_HARNESS=codex` swaps
+the dry harness for Codex; `NEON_SLACK_REPLY_PLACEMENT=channel` answers in the
+channel instead of a thread.
+
 The agent registry ships built-in profiles and layers an optional operator
 roster over them. Drop a `config/agents.json` next to the project root — an
 array of profiles, or an object with an `agents` array:
@@ -401,6 +426,22 @@ policy. Without all of them, delivery is recorded as suppressed.
 Live scheduled Discord delivery is available inside `discord-shadow-tap`, where
 the real Discord transport is already owned; standalone daemon commands never
 construct a channel transport and therefore remain suppressed.
+
+Operator jobs come from `cron-add` (store writes need
+`NEON_CRON_STORE_ENABLED=ready`). Each job belongs to the owner identity linked
+by `neonika onboard`, and says when and what it runs:
+
+```bash
+node dist/src/cli.js cron-add brief "30 7 * * 1-5" Morning brief \
+  --tz Europe/Berlin --prompt "List the three oldest open tasks." \
+  --agent rex --active-hours 07:00-19:00 --quiet
+node dist/src/cli.js cron-add review at:2027-03-28T09:00 Quarter review
+```
+
+A cron expression runs on the wall clock of its zone, also across a DST change;
+`at:` runs once and is then done. Without `--tz` the zone is
+`NEON_CRON_TIME_ZONE`, else UTC. Jobs stored before zones existed keep their
+UTC schedule. `cron-next-run "<expr>" --tz <zone>` previews the next runs.
 
 ## Development
 

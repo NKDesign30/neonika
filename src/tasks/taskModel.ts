@@ -125,6 +125,7 @@ export function isNeonTaskChannel(value: unknown): value is TNeonChannel {
     value === "discord" ||
     value === "telegram" ||
     value === "whatsapp" ||
+    value === "slack" ||
     value === "webchat" ||
     value === "cli" ||
     value === "device"

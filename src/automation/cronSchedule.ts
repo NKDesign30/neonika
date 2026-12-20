@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 /**
  * Cron schedule parsing + next-run computation (rebuild-native, pure).
  *
@@ -12,14 +15,21 @@
  * `nowMs`-driven for tests.
  *
  * Intentional reductions vs upstream `src/cron/schedule.ts` (cite for parity):
- * - UTC only — no timezone / DST resolution (a TZ-aware variant is a later slice).
+ * - A cron expression is matched in UTC unless the job names an IANA zone; then
+ *   `computeNeonNextZonedCronSlot` matches the zone's wall clock across DST.
  * - No seconds field, no month/weekday names (numeric 5-field only).
- * - No `at:<iso>` one-shot kind yet (manual / interval / cron only).
+ * - A one-shot is `at:<ISO time with Z or offset>`. A wall-clock time without
+ *   an offset is resolved in the job zone before it is stored (cronStore.ts).
  * Standard Vixie day-of-month vs day-of-week OR-semantics is honored.
  *
  * Pure: no I/O, no side effect, no gate. The real consumer is `isCronJobDue`
  * (neonAutomation.ts) -> evaluateNeonCronRunIntent -> cronTimerRuntime tick.
  */
+
+import {
+  isNeonWallMinuteWithinActiveHours,
+  type INeonHeartbeatActiveHours
+} from "./heartbeatActiveHours.js";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
@@ -40,9 +50,20 @@ export type TNeonCronSchedule =
   | { readonly kind: "manual" }
   | { readonly kind: "interval"; readonly intervalMs: number }
   | { readonly kind: "cron"; readonly fields: INeonCronFields }
+  | { readonly kind: "at"; readonly atMs: number }
   | { readonly kind: "invalid"; readonly reason: string };
 
+/** Where a schedule is read: the zone of its wall clock and the hours it may run in. */
+export interface INeonCronScheduleZone {
+  /** IANA zone. Absent means UTC, the behaviour of jobs stored before zones existed. */
+  readonly timeZone?: string;
+  /** Wall-clock window in `timeZone`; only cron expressions honour it. */
+  readonly activeHours?: INeonHeartbeatActiveHours;
+}
+
 const INTERVAL_PATTERN = /^every-(\d+)(m|h|d)$/;
+const AT_PREFIX = "at:";
+const ABSOLUTE_AT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/u;
 
 const INTERVAL_UNIT_MS: Record<"m" | "h" | "d", number> = {
   m: MINUTE_MS,
@@ -57,6 +78,9 @@ export function parseNeonCronSchedule(schedule: string): TNeonCronSchedule {
   }
   if (trimmed === "manual-only") {
     return { kind: "manual" };
+  }
+  if (trimmed.startsWith(AT_PREFIX)) {
+    return parseNeonOneShotSchedule(trimmed.slice(AT_PREFIX.length).trim());
   }
 
   const intervalMatch = INTERVAL_PATTERN.exec(trimmed);
@@ -73,7 +97,7 @@ export function parseNeonCronSchedule(schedule: string): TNeonCronSchedule {
   if (parts.length !== 5) {
     return {
       kind: "invalid",
-      reason: `expected manual-only, every-<N>m|h|d, or a 5-field cron expression (got ${parts.length} fields)`
+      reason: `expected manual-only, every-<N>m|h|d, at:<ISO time>, or a 5-field cron expression (got ${parts.length} fields)`
     };
   }
 
@@ -110,19 +134,32 @@ export function parseNeonCronSchedule(schedule: string): TNeonCronSchedule {
 }
 
 /**
- * Earliest scheduled time strictly after `afterMs` (UTC). For interval, that is
+ * Earliest scheduled time strictly after `afterMs`. For interval, that is
  * `afterMs + intervalMs`. For cron, the next minute-boundary match within a
- * bounded look-ahead window. `undefined` for manual / invalid / no match.
+ * bounded look-ahead window: in UTC, or on the wall clock of `zone.timeZone`
+ * (inside `zone.activeHours` when given). A one-shot has its single time, or
+ * nothing once that time is not after `afterMs`. `undefined` for manual /
+ * invalid / no match.
  */
-export function computeNeonNextRunAtMs(schedule: string, afterMs: number): number | undefined {
+export function computeNeonNextRunAtMs(
+  schedule: string,
+  afterMs: number,
+  zone: INeonCronScheduleZone = {}
+): number | undefined {
   const parsed = parseNeonCronSchedule(schedule);
-  if (parsed.kind === "manual" || parsed.kind === "invalid") {
-    return undefined;
+  switch (parsed.kind) {
+    case "manual":
+    case "invalid":
+      return undefined;
+    case "interval":
+      return afterMs + parsed.intervalMs;
+    case "at":
+      return parsed.atMs > afterMs ? parsed.atMs : undefined;
+    case "cron":
+      return zone.timeZone === undefined && zone.activeHours === undefined
+        ? computeNextCronMatchMs(parsed.fields, afterMs)
+        : computeNeonNextZonedCronSlot(schedule, afterMs, zone.timeZone ?? "UTC", zone.activeHours)?.atMs;
   }
-  if (parsed.kind === "interval") {
-    return afterMs + parsed.intervalMs;
-  }
-  return computeNextCronMatchMs(parsed.fields, afterMs);
 }
 
 /**
@@ -140,6 +177,10 @@ export function isNeonCronScheduleDue(
   if (parsed.kind === "manual" || parsed.kind === "invalid") {
     return false;
   }
+  if (parsed.kind === "at") {
+    // The time itself is the anchor; once a run at or after it exists, it is done.
+    return parsed.atMs <= nowMs && (lastRunAtMs === undefined || lastRunAtMs < parsed.atMs);
+  }
   if (lastRunAtMs === undefined) {
     // No anchor: interval is due immediately; cron-expr waits for a seed.
     return parsed.kind === "interval";
@@ -148,7 +189,7 @@ export function isNeonCronScheduleDue(
   return next !== undefined && next <= nowMs;
 }
 
-export function describeNeonCronSchedule(schedule: string): string {
+export function describeNeonCronSchedule(schedule: string, timeZone = "UTC"): string {
   const parsed = parseNeonCronSchedule(schedule);
   switch (parsed.kind) {
     case "manual":
@@ -156,10 +197,23 @@ export function describeNeonCronSchedule(schedule: string): string {
     case "interval":
       return `interval: every ${Math.round(parsed.intervalMs / MINUTE_MS)}m`;
     case "cron":
-      return `cron (UTC): ${schedule.trim()}`;
+      return `cron (${timeZone}): ${schedule.trim()}`;
+    case "at":
+      return `one-shot: ${new Date(parsed.atMs).toISOString()}`;
     case "invalid":
       return `invalid: ${parsed.reason}`;
   }
+}
+
+function parseNeonOneShotSchedule(raw: string): TNeonCronSchedule {
+  if (!ABSOLUTE_AT_PATTERN.test(raw)) {
+    return {
+      kind: "invalid",
+      reason: `at: needs an ISO time with Z or an offset (got "${raw}"); cron-add resolves a wall-clock time in the job zone`
+    };
+  }
+  const atMs = Date.parse(raw);
+  return Number.isFinite(atMs) ? { kind: "at", atMs } : { kind: "invalid", reason: `invalid at: time: ${raw}` };
 }
 
 function computeNextCronMatchMs(fields: INeonCronFields, afterMs: number): number | undefined {
@@ -289,4 +343,146 @@ function parseCronField(spec: string, min: number, max: number): ReadonlySet<num
     }
   }
   return values.size > 0 ? values : undefined;
+}
+
+export interface INeonZonedWallClock {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+  readonly hour: number;
+  readonly minute: number;
+}
+
+/** One cron occurrence: the instant it fires and its wall-clock identity in the job's zone. */
+export interface INeonZonedCronSlot {
+  readonly atMs: number;
+  /** Stable per wall-clock minute, e.g. `2027-03-29T07:30@Europe/Berlin`. */
+  readonly windowKey: string;
+}
+
+const zonedFormatters = new Map<string, Intl.DateTimeFormat>();
+
+export function isNeonValidTimeZone(timeZone: string): boolean {
+  if (timeZone.trim().length === 0) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone }).format(0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveNeonZonedWallClock(ms: number, timeZone: string): INeonZonedWallClock {
+  let formatter = zonedFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    });
+    zonedFormatters.set(timeZone, formatter);
+  }
+  const parts = formatter.formatToParts(new Date(ms));
+  const read = (type: Intl.DateTimeFormatPartTypes): number =>
+    Number(parts.find((part) => part.type === type)?.value);
+  return { year: read("year"), month: read("month"), day: read("day"), hour: read("hour"), minute: read("minute") };
+}
+
+export function formatNeonZonedWindowKey(wall: INeonZonedWallClock, timeZone: string): string {
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${wall.year}-${pad(wall.month)}-${pad(wall.day)}T${pad(wall.hour)}:${pad(wall.minute)}@${timeZone}`;
+}
+
+/**
+ * First instant at which `wall` is shown in `timeZone`. A wall time inside a
+ * spring-forward gap does not exist and returns `undefined`; one inside the
+ * autumn overlap exists twice and resolves to the earlier instant, so a job runs
+ * once per wall-clock minute.
+ */
+export function resolveNeonZonedWallClockMs(wall: INeonZonedWallClock, timeZone: string): number | undefined {
+  const naive = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute);
+  // Offsets a day either side cover both sides of any transition near `naive`.
+  const candidates = new Set(
+    [naive - DAY_MS, naive, naive + DAY_MS].map((probe) => naive - zonedOffsetMs(probe, timeZone))
+  );
+  let first: number | undefined;
+  for (const candidate of candidates) {
+    if (sameWallClock(resolveNeonZonedWallClock(candidate, timeZone), wall) &&
+        (first === undefined || candidate < first)) {
+      first = candidate;
+    }
+  }
+  return first;
+}
+
+/**
+ * Next cron occurrence strictly after `afterMs`, matched against the wall clock
+ * of `timeZone`. A nonexistent wall time (spring forward) is skipped; a repeated
+ * one (fall back) fires once, at its first occurrence. With `activeHours`, wall
+ * times outside that window are not occurrences at all. `undefined` for non-cron
+ * schedules, an unknown zone or no match within the look-ahead window.
+ */
+export function computeNeonNextZonedCronSlot(
+  schedule: string,
+  afterMs: number,
+  timeZone: string,
+  activeHours?: INeonHeartbeatActiveHours
+): INeonZonedCronSlot | undefined {
+  const parsed = parseNeonCronSchedule(schedule);
+  if (parsed.kind !== "cron" || !isNeonValidTimeZone(timeZone)) {
+    return undefined;
+  }
+  const { fields } = parsed;
+  const hours = [...fields.hour].sort((left, right) => left - right);
+  const minutes = [...fields.minute].sort((left, right) => left - right);
+  const start = resolveNeonZonedWallClock(afterMs, timeZone);
+  const firstDay = Date.UTC(start.year, start.month - 1, start.day);
+
+  for (let offset = 0; offset <= MAX_LOOKAHEAD_DAYS; offset += 1) {
+    const day = new Date(firstDay + offset * DAY_MS);
+    if (!fields.month.has(day.getUTCMonth() + 1) || !dayMatches(fields, day)) {
+      continue;
+    }
+    for (const hour of hours) {
+      // Earlier wall hours of the first day cannot lie after `afterMs`. Zones
+      // shift by at most a few hours, so the margin keeps the overlap correct.
+      if (offset === 0 && hour < start.hour - 3) {
+        continue;
+      }
+      for (const minute of minutes) {
+        if (activeHours && !isNeonWallMinuteWithinActiveHours(activeHours, hour * 60 + minute)) {
+          continue;
+        }
+        const wall = {
+          year: day.getUTCFullYear(),
+          month: day.getUTCMonth() + 1,
+          day: day.getUTCDate(),
+          hour,
+          minute
+        };
+        const atMs = resolveNeonZonedWallClockMs(wall, timeZone);
+        if (atMs !== undefined && atMs > afterMs) {
+          return { atMs, windowKey: formatNeonZonedWindowKey(wall, timeZone) };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function zonedOffsetMs(ms: number, timeZone: string): number {
+  const wall = resolveNeonZonedWallClock(ms, timeZone);
+  return Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute) -
+    Math.floor(ms / MINUTE_MS) * MINUTE_MS;
+}
+
+function sameWallClock(left: INeonZonedWallClock, right: INeonZonedWallClock): boolean {
+  return left.year === right.year && left.month === right.month && left.day === right.day &&
+    left.hour === right.hour && left.minute === right.minute;
 }

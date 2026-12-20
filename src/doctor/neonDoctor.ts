@@ -717,6 +717,9 @@ function buildChannelAuthCheck(snapshot: INeonGatewayRouteInspectionSnapshot): I
   };
 }
 
+/** Channels with a wired inbound tap, in catalog order. */
+const neonDoctorExpectedLiveChannels: readonly string[] = ["discord", "slack", "whatsapp"];
+
 function buildChannelManifestCheck(): INeonDoctorCheck {
   const manifests = listNeonChannelManifests();
   const totals = summarizeNeonChannelManifests(manifests);
@@ -742,13 +745,14 @@ function buildChannelManifestCheck(): INeonDoctorCheck {
     };
   }
 
-  const liveIds = liveChannels.map((manifest) => manifest.id);
-  if (liveIds.length !== 2 || liveIds[0] !== "discord" || liveIds[1] !== "whatsapp") {
+  const liveIds = liveChannels.map((manifest) => manifest.id).join(",");
+  const expectedLiveIds = neonDoctorExpectedLiveChannels.join(",");
+  if (liveIds !== expectedLiveIds) {
     return {
       id: "channel-manifest",
       label: "Channel Manifest",
       state: "warn",
-      summary: "Expected exactly two live shadow-ingress channels (Discord and WhatsApp).",
+      summary: `Expected exactly the live shadow-ingress channels ${expectedLiveIds}.`,
       details
     };
   }
@@ -757,7 +761,7 @@ function buildChannelManifestCheck(): INeonDoctorCheck {
     id: "channel-manifest",
     label: "Channel Manifest",
     state: "pass",
-    summary: `${totals.total} channels inventoried: 2 live (discord,whatsapp), ${totals.gated} gated no-login.`,
+    summary: `${totals.total} channels inventoried: ${totals.live} live (${liveIds}), ${totals.gated} gated no-login.`,
     details
   };
 }

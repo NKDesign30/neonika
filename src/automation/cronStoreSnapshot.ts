@@ -82,17 +82,27 @@ function buildNeonCronStoreAutomationJob(
   const lastRunAt = options.lastRunAtByJobId[job.id];
   const lastRunAtMs = lastRunAt ? Date.parse(lastRunAt) : undefined;
   const hasLastRunAt = typeof lastRunAtMs === "number" && Number.isFinite(lastRunAtMs);
+  // Zoned and one-shot jobs count from their creation until they first ran, so
+  // they fire without a seed; zone-less cron (jobs from before zones) still waits.
+  const anchoredOnCreation = job.timeZone !== undefined || parsedSchedule.kind === "at";
+  const zone = {
+    ...(job.timeZone ? { timeZone: job.timeZone } : {}),
+    ...(job.activeHours ? { activeHours: job.activeHours } : {})
+  };
   const nextRunAtMs =
     parsedSchedule.kind === "interval"
       ? computeNeonNextRunAtMs(
           job.schedule,
           hasLastRunAt ? lastRunAtMs : options.generatedAt.getTime() - parsedSchedule.intervalMs
         )
-      : hasLastRunAt
-        ? computeNeonNextRunAtMs(job.schedule, lastRunAtMs)
-        : undefined;
+      : anchoredOnCreation
+        ? computeNeonNextRunAtMs(job.schedule, hasLastRunAt ? lastRunAtMs : job.createdAtMs, zone)
+        : hasLastRunAt
+          ? computeNeonNextRunAtMs(job.schedule, lastRunAtMs)
+          : undefined;
   const intervalMinutes =
     parsedSchedule.kind === "interval" ? Math.max(1, Math.round(parsedSchedule.intervalMs / 60_000)) : undefined;
+  const oneShotDone = parsedSchedule.kind === "at" && hasLastRunAt && nextRunAtMs === undefined;
 
   return {
     id: job.id,
@@ -101,13 +111,16 @@ function buildNeonCronStoreAutomationJob(
     state: job.enabled ? "ready" : "disabled",
     policy: "operator-approval-required",
     schedule: job.schedule,
+    ...(job.timeZone ? { timeZone: job.timeZone } : {}),
     ...(intervalMinutes !== undefined ? { intervalMinutes } : {}),
     ...(hasLastRunAt && lastRunAt ? { lastRunAt } : {}),
     ...(nextRunAtMs !== undefined ? { nextRunAt: new Date(nextRunAtMs).toISOString() } : {}),
     source: "cron-store",
-    summary: job.deliveryTarget
-      ? "Operator-defined cron job with a delivery target; outbound remains subject to the Canary policy."
-      : "Operator-defined cron job; default execution remains a terminal shadow marker."
+    summary: oneShotDone
+      ? "Operator-defined one-shot job; it ran for its time and is done."
+      : job.deliveryTarget
+        ? "Operator-defined cron job with a delivery target; outbound remains subject to the Canary policy."
+        : "Operator-defined cron job; default execution remains a terminal shadow marker."
   };
 }
 

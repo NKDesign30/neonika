@@ -114,10 +114,11 @@ export async function executeNeonCronRunIntents(
 
   for (const emission of emissions) {
     const job = options.jobs?.find((candidate) => candidate.id === emission.jobId);
+    const agentId = job?.agentId ?? options.agentId;
     const shadowRun = buildNeonCronShadowRun({
       projectRoot: options.projectRoot,
       tickAt: options.tick.tickAt,
-      ...(options.agentId ? { agentId: options.agentId } : {}),
+      ...(agentId ? { agentId } : {}),
       emission
     });
     const scheduled = options.agentRuntime?.gate.enabled
@@ -208,7 +209,7 @@ function buildCronAgentPrompt(
     `Execute scheduled cron job "${label}" (${emission.jobId}).`,
     `Window: ${emission.windowKey}.`,
     `Emission: ${emission.kind}.`,
-    "Perform the configured work in read-only mode and report the result concisely."
+    job?.prompt ?? "Perform the configured work in read-only mode and report the result concisely."
   ].join("\n");
 }
 
