@@ -4,6 +4,7 @@
 import { dirname, join, resolve } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
+import type { INeonChannelRouteRef } from "../channels/routeProjection.js";
 import type { INeonGatewayShadowRun } from "../gateway/types.js";
 import {
   resolveNeonCronDaemonCursorPath,
@@ -19,7 +20,8 @@ import {
   notifyNeonCronJobAutoDisabled,
   readNeonCronJobHealth,
   recordNeonCronJobOutcomes,
-  writeNeonCronJobHealth
+  writeNeonCronJobHealth,
+  type INeonCronJobHealth
 } from "./cronJobHealth.js";
 import { createNeonCronStoreAutomationSnapshot } from "./cronStoreSnapshot.js";
 import {
@@ -85,8 +87,23 @@ export interface ICreateNeonCronDaemonServiceOptions {
   readonly agentId?: string;
   readonly workspaceNotesGate?: INeonWorkspaceNotesGate;
   readonly agentRuntime?: INeonScheduledAgentRuntime;
+  /**
+   * Where the pause notice goes for a job without its own target, such as one
+   * added with `cron-add`. Without it such a pause is reported by Doctor only.
+   */
+  readonly ownerNoticeTarget?: INeonChannelRouteRef;
   readonly snapshot?: INeonAutomationSnapshot;
   readonly writeRun?: (projectRoot: string, run: INeonGatewayShadowRun) => Promise<void>;
+}
+
+function markUnnotified(health: INeonCronJobHealth, jobIds: ReadonlySet<string>): INeonCronJobHealth {
+  if (jobIds.size === 0) {
+    return health;
+  }
+  const jobs = Object.fromEntries(
+    Object.entries(health.jobs).map(([id, entry]) => [id, jobIds.has(id) ? { ...entry, ownerNotice: "no-target" as const } : entry])
+  );
+  return { ...health, jobs };
 }
 
 export function resolveNeonCronDaemonLivePath(projectRoot: string): string {
@@ -196,21 +213,26 @@ export function createNeonCronDaemonService(
     const autoDisabledJobIds: string[] = [];
     if (jobs) {
       const recorded = recordNeonCronJobOutcomes(health, jobs, execution.outcomes, tickNow.getTime());
+      const unnotified = new Set<string>();
       // Notice first: if the process dies before the state write, the repeat
       // pause reuses the notice's run id and its receipt keeps it to one post.
       for (const disabled of recorded.autoDisabled) {
-        await notifyNeonCronJobAutoDisabled({
+        const notice = await notifyNeonCronJobAutoDisabled({
           projectRoot: options.projectRoot,
           disabled,
           agentId: options.agentId ?? neonCronDefaultAgentId,
+          ...(options.ownerNoticeTarget ? { fallbackTarget: options.ownerNoticeTarget } : {}),
           ...(options.agentRuntime ? { runtime: options.agentRuntime } : {}),
           ...(options.writeRun ? { writeRun: options.writeRun } : {})
         });
+        if (notice.outcome === "no-target") {
+          unnotified.add(disabled.job.id);
+        }
         autoDisabledJobIds.push(disabled.job.id);
       }
       // An unreadable file stays as it is: overwriting it would resume the jobs it paused.
       if (recorded.changed && !health.unreadable) {
-        await writeNeonCronJobHealth(options.projectRoot, recorded.health);
+        await writeNeonCronJobHealth(options.projectRoot, markUnnotified(recorded.health, unnotified));
       }
     }
 

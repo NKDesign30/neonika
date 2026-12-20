@@ -6249,6 +6249,9 @@ async function runDiscordShadowTap(): Promise<undefined> {
         gate: cronDaemonGate,
         agentId: process.env["NEON_DISCORD_AGENT_ID"] ?? "chaty",
         ...(scheduledAgentRuntime ? { agentRuntime: scheduledAgentRuntime } : {}),
+        // Jobs from cron-add have no channel of their own; their pause notice
+        // goes to the single Canary channel the heartbeat posts to as well.
+        ...(scheduledHeartbeatDeliveryTarget ? { ownerNoticeTarget: scheduledHeartbeatDeliveryTarget } : {}),
         unrefTimer: false
       })
     : undefined;

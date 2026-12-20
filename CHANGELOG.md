@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- The pause notice of a cron job without its own channel (every `cron-add`
+  job) now goes to the tap's single Canary channel; with none, Doctor names the
+  job as paused without a notice, instead of the owner learning nothing from a
+  suppressed record.
 - `cron-add`, `cron-edit` and `cron-propose` refuse `--active-hours` on an
   `at:` one-shot, as they already did for intervals, instead of storing hours
   the daemon ignored while the owner's card promised them.

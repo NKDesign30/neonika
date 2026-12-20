@@ -54,9 +54,13 @@ export async function buildNeonScheduledTurnsDoctorCheck(
   const active = jobs.filter((job) => isNeonCronStoreJobActive(job, runState, options.nowMs));
   const finished = jobs.filter((job) => job.enabled && !autoPaused.includes(job) && !active.includes(job));
   const failing = jobs.filter((job) => (selectNeonCronJobHealth(health, job)?.consecutiveFailures ?? 0) > 0);
+  const unnotified = autoPaused.filter((job) => selectNeonCronJobHealth(health, job)?.ownerNotice === "no-target");
   const proposed = proposals.filter((proposal) => isNeonScheduledTurnProposalAwaitingOwner(proposal, options.nowMs));
   const ids = (items: readonly { readonly id: string }[]): string => items.map((item) => item.id).join(",") || "none";
   const counts = `${active.length} active, ${proposed.length} proposed, ${jobs.length - active.length} disabled, ${failing.length} failing.`;
+  const unnotifiedNote = unnotified.length > 0
+    ? ` ${unnotified.length} paused without telling the owner: no channel reached the owner (the job has no target and the tap has no single Canary channel).`
+    : "";
 
   return {
     id: "scheduled-turns",
@@ -64,11 +68,12 @@ export async function buildNeonScheduledTurnsDoctorCheck(
     state: failing.length > 0 || health.unreadable ? "warn" : "pass",
     summary: health.unreadable
       ? `state/automation/cron-job-health.json is unreadable; every job stays paused until it is fixed or removed. ${counts}`
-      : counts,
+      : `${counts}${unnotifiedNote}`,
     details: [
       `jobs=${jobs.length}`,
       `failing=${ids(failing)}`,
       `autoPaused=${ids(autoPaused)}`,
+      ...(unnotified.length > 0 ? [`unnotified=${ids(unnotified)}`] : []),
       `finished=${ids(finished)}`,
       `proposed=${ids(proposed)}`,
       storeDetail

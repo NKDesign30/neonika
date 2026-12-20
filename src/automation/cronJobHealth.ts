@@ -4,6 +4,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
+import type { INeonChannelRouteRef } from "../channels/routeProjection.js";
 import type { INeonGatewayShadowRun } from "../gateway/types.js";
 import type { INeonCronRunOutcome } from "./cronRunExecutor.js";
 import type { INeonCronStoreJob } from "./cronStore.js";
@@ -42,6 +43,11 @@ export interface INeonCronJobHealthEntry {
   readonly lastFailure?: string;
   /** Set when the streak paused the job. */
   readonly autoDisabledAt?: string;
+  /**
+   * The pause notice found no channel: the job has no target of its own and
+   * the daemon has no fallback. Doctor reports it, since the owner was not told.
+   */
+  readonly ownerNotice?: "no-target";
 }
 
 export interface INeonCronJobHealth {
@@ -181,19 +187,26 @@ export function describeNeonCronJobAutoDisabled(
 }
 
 /**
- * Tell the job's owner, in the job's own channel, that it was paused. The
- * notice is a terminal run with a run id fixed per job definition, posted
- * through the Canary-gated path: with outbound off it stays a suppressed
- * record, and a repeat of the same pause never posts twice.
+ * Tell the job's owner that it was paused: in the job's own channel, else in
+ * `fallbackTarget` (the tap's single Canary channel). The notice is a terminal
+ * run with a run id fixed per job definition, posted through the Canary-gated
+ * path: with outbound off it stays a suppressed record, and a repeat of the
+ * same pause never posts twice. With neither target there is nobody to post
+ * to; the result says so and no run is recorded.
  */
 export async function notifyNeonCronJobAutoDisabled(options: {
   readonly projectRoot: string;
   readonly disabled: INeonCronJobAutoDisable;
   readonly agentId: string;
+  readonly fallbackTarget?: INeonChannelRouteRef;
   readonly runtime?: Pick<INeonScheduledAgentRuntime, "sender">;
   readonly writeRun?: (projectRoot: string, run: INeonGatewayShadowRun) => Promise<void>;
-}): Promise<INeonScheduledDeliveryResult> {
+}): Promise<INeonScheduledDeliveryResult | { readonly outcome: "no-target" }> {
   const { job, entry } = options.disabled;
+  const deliveryTarget = job.deliveryTarget ?? options.fallbackTarget;
+  if (!deliveryTarget) {
+    return { outcome: "no-target" };
+  }
   const label = job.label.trim() || job.id;
   const content = [
     `Cron job "${label}" (${job.id}) is paused after ${entry.consecutiveFailures} failures in a row.`,
@@ -210,7 +223,7 @@ export async function notifyNeonCronJobAutoDisabled(options: {
       goal: `cron ${job.id} paused`,
       content,
       receivedAt: entry.autoDisabledAt ?? new Date().toISOString(),
-      ...(job.deliveryTarget ? { deliveryTarget: job.deliveryTarget } : {})
+      deliveryTarget
     },
     ...(options.runtime?.sender ? { sender: options.runtime.sender } : {}),
     ...(options.writeRun ? { writeRun: options.writeRun } : {})
@@ -271,7 +284,8 @@ function normalizeEntry(value: unknown): INeonCronJobHealthEntry | undefined {
     consecutiveFailures,
     ...(backoffUntil ? { backoffUntil } : {}),
     ...(lastFailure ? { lastFailure } : {}),
-    ...(autoDisabledAt ? { autoDisabledAt } : {})
+    ...(autoDisabledAt ? { autoDisabledAt } : {}),
+    ...(record["ownerNotice"] === "no-target" ? { ownerNotice: "no-target" as const } : {})
   };
 }
 

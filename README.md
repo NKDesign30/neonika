@@ -465,7 +465,10 @@ whose time passed more than 24 hours ago. A turn that answers exactly
 `NO_REPLY` ends silently: the run is recorded, nothing is posted. A failed turn
 backs the job off for 1, 5, 15, then 60 minutes; the fifth failure in a row
 pauses it and leaves one notice for its owner in the job's channel, through
-the same Canary-gated delivery as every scheduled post. `cron-enable <id>` (or
+the same Canary-gated delivery as every scheduled post. A job from `cron-add`
+has no channel of its own; inside `discord-shadow-tap` its notice goes to the
+single Canary channel, and where there is none, Doctor's `scheduled-turns` row
+names the job as paused without a notice. `cron-enable <id>` (or
 any other change to the job) resumes it with a fresh count. A post whose
 delivery was not confirmed counts as a failure and is never sent again; check
 the channel. The counts live in `state/automation/cron-job-health.json`.

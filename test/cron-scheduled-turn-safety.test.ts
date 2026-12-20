@@ -12,6 +12,7 @@ import {
   createNeonCanaryOutboundSender,
   createNeonCronDaemonService,
   createNeonCronStoreAutomationSnapshot,
+  createNeonDoctorSnapshot,
   projectNeonCronStoreJobs,
   readNeonCronStoreEvents,
   readNeonGatewayRuns,
@@ -296,6 +297,58 @@ describe("Cron daemon: failures", () => {
     }
   });
 
+  it("tells the owner of a job without its own target in the fallback channel", async () => {
+    const root = await tempRoot();
+    const posts: string[] = [];
+    const start = Date.parse("2027-03-29T08:00:00.000Z");
+    try {
+      await addJob(root, start - 60_000, { id: "poll", schedule: "every-15m", label: "Poll", ownerId: "owner-1" });
+      let clock = start;
+      const service = armedService(root, () => new Date(clock), { ...failingRuntime(() => undefined), sender: canarySender(posts) }, canaryTarget);
+      for (let tick = 0; tick < 5; tick += 1, clock += 61 * 60_000) {
+        await service.tickOnce();
+      }
+      const notices = (await readNeonGatewayRuns(root)).filter((run) => run.runId.includes("auto-disabled"));
+
+      assert.equal(notices.length, 1);
+      assert.equal(notices[0]?.delivery.state, "delivered");
+      assert.equal(posts.length, 1);
+      assert.match(posts[0] ?? "", /cron-enable poll/u);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("warns in Doctor instead of recording a silent notice when no channel can reach the owner", async () => {
+    const root = await tempRoot();
+    const start = Date.parse("2027-03-29T08:00:00.000Z");
+    try {
+      await addJob(root, start - 60_000, { id: "poll", schedule: "every-15m", label: "Poll", ownerId: "owner-1" });
+      let clock = start;
+      const service = armedService(root, () => new Date(clock), failingRuntime(() => undefined));
+      const autoDisabled: string[] = [];
+      for (let tick = 0; tick < 5; tick += 1, clock += 61 * 60_000) {
+        autoDisabled.push(...(await service.tickOnce()).autoDisabledJobIds);
+      }
+      const notices = (await readNeonGatewayRuns(root)).filter((run) => run.runId.includes("auto-disabled"));
+      const doctor = await createNeonDoctorSnapshot(root, {
+        now: () => new Date(clock),
+        env: {},
+        referenceRoot: join(root, "upstream"),
+        transcriptProjectsDir: join(root, "transcripts")
+      });
+      const row = doctor.checks.find((check) => check.id === "scheduled-turns");
+
+      assert.deepEqual(autoDisabled, ["poll"]);
+      assert.equal(notices.length, 0);
+      assert.equal(row?.state, "warn");
+      assert.ok(row?.details.includes("unnotified=poll"), row?.details.join(" "));
+      assert.match(row?.summary ?? "", /no channel reached the owner/u);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("runs an auto-disabled job again with a fresh count once the operator enables it", async () => {
     const root = await tempRoot();
     let harnessCalls = 0;
@@ -378,7 +431,8 @@ async function seedCursor(root: string, emitted: Readonly<Record<string, string>
 function armedService(
   root: string,
   now: () => Date,
-  agentRuntime: INeonScheduledAgentRuntime
+  agentRuntime: INeonScheduledAgentRuntime,
+  ownerNoticeTarget?: typeof canaryTarget
 ): ReturnType<typeof createNeonCronDaemonService> {
   return createNeonCronDaemonService({
     projectRoot: root,
@@ -386,7 +440,8 @@ function armedService(
     gate: resolveNeonCronTimerGate({ NEON_CRON_TIMER_ENABLED: "ready" }),
     agentId: "chaty",
     agentRuntime,
-    now
+    now,
+    ...(ownerNoticeTarget ? { ownerNoticeTarget } : {})
   });
 }
 
