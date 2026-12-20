@@ -13,9 +13,16 @@ import { createNeonLogCatalogSnapshot, isNeonLogServiceId, parseNeonLogTailLines
 // (Discord buttons, CLI) and no revoke path exists.
 //
 // They show service logs, device sessions and approval previews, so they
-// answer direct loopback peers only, whatever address the server binds. A
-// request relayed by a local reverse proxy (forwarding headers) is refused as
-// well, because its socket peer is loopback too.
+// answer direct loopback peers only, whatever address the server binds. The
+// older device-session and delivery-queue routes carry the same material
+// (device fingerprints and the accepting operator, reply previews) and get the
+// same lock; their payload stays with the gateway handlers.
+//
+// The check reads the socket peer, not the Host header, which any client can
+// forge. A request with forwarding headers is refused too, because a local
+// reverse proxy makes its socket peer loopback. A proxy that sends none of
+// these headers is indistinguishable from a local client: do not put these
+// routes behind one.
 
 export interface INeonOperatorViewRequest {
   readonly projectRoot: string;
@@ -28,18 +35,27 @@ export interface INeonOperatorViewResponse {
   readonly payload: unknown;
 }
 
-const proxyHintHeaders = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip"] as const;
+const proxyHintHeaders = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "via", "cf-connecting-ip", "true-client-ip"] as const;
 const operatorViewPaths: ReadonlySet<string> = new Set(["/api/neon-approvals", "/api/neon-nodes/devices", "/api/neon-logs"]);
+const loopbackOnlyPaths: ReadonlySet<string> = new Set([...operatorViewPaths, "/api/neon-nodes/device-sessions", "/api/neon-delivery/queue"]);
 
-/** The answer for an operator view route, or undefined when the path is not one. */
+/**
+ * The answer for an operator view route, a 403 for any loopback-only route a
+ * non-loopback peer asks for, or undefined when the gateway's own handler
+ * should answer.
+ */
 export async function resolveNeonOperatorViewResponse(input: INeonOperatorViewRequest): Promise<INeonOperatorViewResponse | undefined> {
   const pathname = input.requestUrl.pathname;
-  if (!operatorViewPaths.has(pathname)) {
+  if (!loopbackOnlyPaths.has(pathname)) {
     return undefined;
   }
 
   if (!isDirectLoopbackPeer(input.request)) {
     return { statusCode: 403, payload: { error: "loopback-only" } };
+  }
+
+  if (!operatorViewPaths.has(pathname)) {
+    return undefined;
   }
 
   if (pathname === "/api/neon-approvals") {

@@ -187,10 +187,16 @@ The gateway answers only requests whose `Host` header is a loopback name
 (`127.0.0.1`, `localhost` or `[::1]`, any port). Every other host gets
 `421 Misdirected Request` on HTTP, and its WebSocket upgrade is dropped. This
 stops a page on a foreign domain that re-resolves to `127.0.0.1` (DNS
-rebinding) from reading the dashboard. Binding to `0.0.0.0` alone therefore
-does not make Mission Control reachable from your LAN or tailnet, and a node
-runner on another device whose `NEON_NODE_GATEWAY_URL` names this host by its
-LAN or tailnet name is refused the same way.
+rebinding) from reading the dashboard. A browser that opens the LAN or tailnet
+name gets 421, and so does a node runner on another device whose
+`NEON_NODE_GATEWAY_URL` names this host that way.
+
+The Host check is DNS-rebinding protection, not access control. A client that
+can reach the port can send `Host: 127.0.0.1` itself. Bound to `0.0.0.0`, the
+gateway therefore lets any such client read every GET route: runs, chat and
+transcripts, replays, cron jobs, agents, indexer activity and Doctor. Only the
+routes listed below check the connection itself. Keep the default loopback
+bind unless the network in front of it is yours.
 
 An SSH tunnel needs no setting, because the browser still sends a loopback name:
 
@@ -206,10 +212,19 @@ port; without one, any port:
 NEONIKA_HOST=0.0.0.0 NEON_GATEWAY_ALLOWED_HOST=mission-control.example.net neonika mission-control-serve
 ```
 
+A value that is not a host name (a scheme, a path, a list, a bare IPv6
+address) allows nothing: the server prints a warning at start and
+`neonika doctor` shows it on the gateway row.
+
 The approvals, devices and logs views (`/api/neon-approvals`,
-`/api/neon-nodes/devices`, `/api/neon-logs`) answer direct loopback peers
-only, whatever the allowed host, and refuse requests that carry proxy
-forwarding headers. Open those views through the SSH tunnel.
+`/api/neon-nodes/devices`, `/api/neon-logs`), the device sessions
+(`/api/neon-nodes/device-sessions`) and the delivery queue
+(`/api/neon-delivery/queue`) answer direct loopback peers only, whatever the
+allowed host: over the LAN or tailnet name they return `403 loopback-only`.
+They also refuse requests that carry proxy forwarding headers (`Forwarded`,
+`X-Forwarded-*`, `X-Real-IP`, `Via`, `CF-Connecting-IP`, `True-Client-IP`). A
+local reverse proxy that sends none of these looks like a local client, so do
+not put these routes behind one. Open those views through the SSH tunnel.
 
 ### Failed-run supersession
 

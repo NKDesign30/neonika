@@ -2471,6 +2471,7 @@ export {
 } from "./gateway/httpMutationAuth.js";
 export {
   NEON_GATEWAY_ALLOWED_HOST_ENV,
+  describeNeonGatewayAllowedHostProblem,
   resolveNeonGatewayHostPolicy,
   type INeonGatewayHostPolicy
 } from "./gateway/hostAllowlist.js";
@@ -2694,7 +2695,7 @@ export {
   type INeonOperatorViewResponse
 } from "./missionControl/operatorRoutes.js";
 export { redactNeonOperatorKeyValues } from "./missionControl/operatorKeyValues.js";
-export { redactNeonOperatorText } from "./missionControl/operatorText.js";
+export { redactNeonOperatorLabel, redactNeonOperatorText, redactNeonOperatorTimestamp } from "./missionControl/operatorText.js";
 export {
   NEON_BLOCKED_ROW_READINESS,
   createNeonBlockedRowReadinessSnapshot,

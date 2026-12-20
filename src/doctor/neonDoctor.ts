@@ -96,6 +96,7 @@ import {
   type ICreateNeonServiceAuditOptions
 } from "./serviceAudit.js";
 import { buildNeonScheduledTurnsDoctorCheck } from "./scheduledTurnsCheck.js";
+import { describeNeonGatewayAllowedHostProblem } from "../gateway/hostAllowlist.js";
 
 export type TNeonDoctorState = "pass" | "warn" | "fail";
 
@@ -262,7 +263,7 @@ export async function createNeonDoctorSnapshot(
     : undefined;
   const checksBeforeCutover = [
     buildNodeRuntimeCheck(assessNeonNodeRuntime(options.nodeVersion ?? process.versions.node)),
-    buildGatewayCheck(status),
+    buildGatewayCheck(status, describeNeonGatewayAllowedHostProblem(cutoverEnv)),
     buildRunsCheck(status),
     buildChannelsCheck(runs),
     buildChannelAuthCheck(routeInspection),
@@ -480,15 +481,18 @@ function recommendedDoctorAction(check: INeonDoctorCheck): string {
   }
 }
 
-function buildGatewayCheck(status: INeonGatewayStatus): INeonDoctorCheck {
+// A malformed allowed host does not break the gateway (loopback still works),
+// so it warns rather than fails and leaves the cutover gate alone.
+function buildGatewayCheck(status: INeonGatewayStatus, allowedHostProblem: string | undefined): INeonDoctorCheck {
   return {
     id: "gateway",
     label: "Gateway",
-    state: status.state === "ready" ? "pass" : "fail",
+    state: status.state !== "ready" ? "fail" : allowedHostProblem ? "warn" : "pass",
     summary: `Gateway state is ${status.state}.`,
     details: [
       `projectRoot=${status.projectRoot}`,
-      `runsPath=${status.runsPath}`
+      `runsPath=${status.runsPath}`,
+      ...(allowedHostProblem ? [allowedHostProblem] : [])
     ]
   };
 }

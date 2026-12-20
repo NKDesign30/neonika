@@ -609,7 +609,8 @@ import {
   renderNeonAutomationReport,
   renderCutoverPlan,
   renderNeonSdkManifest,
-  renderProductManifest
+  renderProductManifest,
+  describeNeonGatewayAllowedHostProblem
 } from "./index.js";
 import { createNeonPeekabooAppServerRequestHandler } from "./tools/peekabooDynamicTool.js";
 import {
@@ -13204,12 +13205,14 @@ async function runRuntimeServiceServe(): Promise<undefined> {
 
 async function serveMissionControl(allowPortFallback: boolean): Promise<undefined> {
   const handle = await listenMissionControlServer({ allowPortFallback });
+  const allowedHostProblem = describeNeonGatewayAllowedHostProblem(process.env);
 
   console.log(
     [
       "Mission Control server: ready",
       `URL: ${handle.url}/mission-control`,
       `API: ${handle.url}/api/neon-mission-control/gateway`,
+      ...(allowedHostProblem ? [`Warning: ${allowedHostProblem}`] : []),
       "Stop: Ctrl+C"
     ].join("\n")
   );

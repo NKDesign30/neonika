@@ -27,3 +27,16 @@ export function redactNeonOperatorText(raw: string, previewLimit: number): strin
 
   return boundRedactedSnapshotText(redactText(redactNeonOperatorKeyValues(masked)), { previewLimit });
 }
+
+const operatorLabelLimit = 120;
+
+/** Short store words, kinds, ids and names other processes wrote: the operator redaction with the label bound. */
+export function redactNeonOperatorLabel(text: string): string {
+  return redactNeonOperatorText(text, operatorLabelLimit);
+}
+
+/** A stored timestamp as ISO when it parses, otherwise as a redacted label: never the raw string. */
+export function redactNeonOperatorTimestamp(text: string): string {
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : redactNeonOperatorLabel(text);
+}

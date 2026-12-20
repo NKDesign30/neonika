@@ -15,7 +15,7 @@ import {
   readNeonNodeRunnerServiceActionApprovals,
   readNeonNodeRunnerServiceActionRequests
 } from "../nodes/neonNodeRunnerService.js";
-import { redactNeonOperatorText } from "./operatorText.js";
+import { redactNeonOperatorLabel, redactNeonOperatorText, redactNeonOperatorTimestamp } from "./operatorText.js";
 
 // Read-only approval inbox for Mission Control (GET /api/neon-approvals). One
 // normalized list over every store that holds an operator decision: Discord
@@ -27,7 +27,8 @@ import { redactNeonOperatorText } from "./operatorText.js";
 // dashboard shows state and leaves decisions to the owner-checked channels
 // (Discord buttons, CLI). Items carry ids, kinds, states and short redacted
 // previews; targets, addresses, paths and fingerprints stay out. Every text
-// field passes the operator redaction before it leaves the process.
+// field, ids included, passes the operator redaction before it leaves the
+// process; timestamps leave as ISO strings or, when they do not parse, redacted.
 
 export type TNeonApprovalSource = "delivery" | "runner-service" | "node-action" | "plan";
 export type TNeonApprovalItemState = "open" | "expired" | "done";
@@ -79,7 +80,6 @@ export interface ICreateNeonApprovalInboxOptions {
 const defaultMaxItemsPerSource = 200;
 const defaultMaxSessionFiles = 1000;
 const previewLimit = 160;
-const labelLimit = 120;
 const sourceOrder: readonly TNeonApprovalSource[] = ["delivery", "runner-service", "node-action", "plan"];
 
 export async function createNeonApprovalInboxSnapshot(
@@ -137,15 +137,15 @@ async function readDeliveryItems(projectRoot: string, maxItems: number): Promise
       const decision = decisionByCandidate.get(candidate.id);
       const preview = optionalPreview(candidate.finalTextPreview);
       return {
-        id: `delivery:${candidate.id}`,
+        id: `delivery:${operatorLabel(candidate.id)}`,
         source: "delivery",
         state: decision ? "done" : "open",
         status: decision?.decision ?? "pending",
         subject: operatorLabel(candidate.target.channel),
         agentId: operatorLabel(candidate.agentId),
-        createdAt: candidate.createdAt,
+        createdAt: redactNeonOperatorTimestamp(candidate.createdAt),
         ...(preview ? { preview } : {}),
-        ...(decision ? { decidedAt: decision.createdAt } : {})
+        ...(decision ? { decidedAt: redactNeonOperatorTimestamp(decision.createdAt) } : {})
       };
     });
 }
@@ -163,14 +163,14 @@ async function readRunnerServiceItems(projectRoot: string): Promise<readonly INe
       const decision = decisionByRequest.get(request.actionRequestId);
       const preview = request.reason ? optionalPreview(request.reason) : undefined;
       return {
-        id: `runner-service:${request.actionRequestId}`,
+        id: `runner-service:${operatorLabel(request.actionRequestId)}`,
         source: "runner-service",
         state: decision ? "done" : "open",
         status: decision?.decision ?? "pending",
         subject: operatorLabel(request.action),
-        createdAt: request.requestedAt,
+        createdAt: redactNeonOperatorTimestamp(request.requestedAt),
         ...(preview ? { preview } : {}),
-        ...(decision ? { decidedAt: decision.createdAt } : {})
+        ...(decision ? { decidedAt: redactNeonOperatorTimestamp(decision.createdAt) } : {})
       };
     });
 }
@@ -188,14 +188,14 @@ async function readNodeActionItems(projectRoot: string): Promise<readonly INeonA
     .map((request): INeonApprovalInboxItem => {
       const decision = decisionByRequest.get(request.requestId);
       return {
-        id: `node-action:${request.requestId}`,
+        id: `node-action:${operatorLabel(request.requestId)}`,
         source: "node-action",
         state: decision ? "done" : "open",
         status: decision?.decision ?? "pending",
         subject: operatorLabel(request.kind),
         deviceId: operatorLabel(request.deviceId),
-        createdAt: request.requestedAt,
-        ...(decision ? { decidedAt: decision.createdAt } : {})
+        createdAt: redactNeonOperatorTimestamp(request.requestedAt),
+        ...(decision ? { decidedAt: redactNeonOperatorTimestamp(decision.createdAt) } : {})
       };
     });
 }
@@ -211,15 +211,15 @@ function projectPlanSession(session: INeonDiscordPlanApprovalSession, now: Date)
   const pending = session.status === "pending";
   const preview = optionalPreview(session.planText);
   return {
-    id: `plan:${session.approvalId}`,
+    id: `plan:${operatorLabel(session.approvalId)}`,
     source: "plan",
     state: pending ? (isExpired(session.expiresAt, now) ? "expired" : "open") : "done",
     status: session.status,
     subject: operatorLabel(session.target.channel),
-    createdAt: session.createdAt,
-    expiresAt: session.expiresAt,
+    createdAt: redactNeonOperatorTimestamp(session.createdAt),
+    expiresAt: redactNeonOperatorTimestamp(session.expiresAt),
     ...(preview ? { preview } : {}),
-    ...(pending ? {} : { decidedAt: session.updatedAt })
+    ...(pending ? {} : { decidedAt: redactNeonOperatorTimestamp(session.updatedAt) })
   };
 }
 
@@ -299,9 +299,7 @@ function isExpired(expiresAt: string, now: Date): boolean {
 
 // Store words, kinds, agent and device ids: short, but written by other
 // processes, so they pass the same redaction as previews.
-function operatorLabel(text: string): string {
-  return redactNeonOperatorText(text, labelLimit);
-}
+const operatorLabel = redactNeonOperatorLabel;
 
 function optionalPreview(text: string): string | undefined {
   const preview = redactNeonOperatorText(text.replace(/\s+/gu, " "), previewLimit);

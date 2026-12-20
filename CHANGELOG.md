@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Mission Control: `/api/neon-nodes/device-sessions` and
+  `/api/neon-delivery/queue` now answer direct loopback peers only, like the
+  approvals, devices and logs views, since a LAN client could read device
+  fingerprints and reply previews with a forged `Host: 127.0.0.1`. A malformed
+  `NEON_GATEWAY_ALLOWED_HOST` is named at server start and on Doctor's gateway
+  row instead of failing silently with 421; ids and timestamps in the
+  approvals and devices views now pass the operator redaction too.
 - Let a Discord agent propose a schedule with `cron-propose`: the owner linked
   during onboarding gets one card with Aktivieren and Verwerfen, only their
   click adds the cron job, Doctor shows a `scheduled-turns` row (active,

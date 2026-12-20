@@ -5,7 +5,7 @@ import {
   type INeonSessionTokenTotals,
 } from "./sessionSnapshot.js";
 import type { INeonGatewayShadowRun } from "./types.js";
-import { redactNeonOperatorText } from "../missionControl/operatorText.js";
+import { redactNeonOperatorLabel } from "../missionControl/operatorText.js";
 import type { TNeonChannel } from "../harness/types.js";
 
 // Read-only token-usage projection over the persisted run store. Aggregates the
@@ -71,7 +71,7 @@ export function createNeonUsageSnapshot(runs: readonly INeonGatewayShadowRun[]):
     tokens,
     byAgent: [...byAgent.entries()]
       // Agent ids come from stored run requests and are shown in the Usage view.
-      .map(([agentId, value]) => ({ agentId: redactNeonOperatorText(agentId, 120), runCount: value.runCount, tokens: value.tokens }))
+      .map(([agentId, value]) => ({ agentId: redactNeonOperatorLabel(agentId), runCount: value.runCount, tokens: value.tokens }))
       .sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens || a.agentId.localeCompare(b.agentId)),
     byChannel: [...byChannel.entries()]
       .map(([channel, value]) => ({ channel, runCount: value.runCount, tokens: value.tokens }))

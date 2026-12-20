@@ -5,13 +5,15 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { IncomingMessage, ServerResponse, request as httpRequest, type Server } from "node:http";
 import { Socket } from "node:net";
-import { appendFile, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 
 import {
   createNeonApprovalInboxSnapshot,
+  createNeonDoctorSnapshot,
+  describeNeonGatewayAllowedHostProblem,
   createNeonLogCatalogSnapshot,
   createNeonNodeDeviceOverviewSnapshot,
   enqueueNeonDeliveryDryRunCandidate,
@@ -27,6 +29,7 @@ import {
   resolveNeonDiscordPlanApprovalSessionPath,
   resolveNeonGatewayHostPolicy,
   resolveNeonMissionControlViewFromPathname,
+  resolveNeonDeliveryQueuePaths,
   resolveNeonNodeDeviceSessionPaths,
   resolveNeonNodeTransportPaths,
   type INeonDiscordPlanApprovalSession,
@@ -322,6 +325,31 @@ describe("approval inbox", () => {
     }
   });
 
+  it("redacts ids and unparseable timestamps that other processes wrote into a store", async () => {
+    const root = await createTempRoot();
+    try {
+      await enqueueNeonDeliveryDryRunCandidate(root, createRun("run-forged", "completed", "ok"), {
+        now: () => new Date("2026-11-08T10:00:00.000Z")
+      });
+      const queuePath = resolveNeonDeliveryQueuePaths(root).queuePath;
+      const forged = (await readFile(queuePath, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.stringify({ ...JSON.parse(line), id: `candidate ${fakeMail}`, createdAt: `soon ${fakeSecret}` }))
+        .join("\n");
+      await writeFile(queuePath, `${forged}\n`, "utf8");
+
+      const inbox = await createNeonApprovalInboxSnapshot(root);
+      const serialized = JSON.stringify(inbox);
+
+      assert.equal(inbox.items.length, 1);
+      assert.equal(inbox.items[0]?.id, "delivery:candidate [REDACTED_EMAIL]");
+      assert.doesNotMatch(serialized, new RegExp(`sk_live|owner@example`, "u"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("reads the newest session files first when the cap cuts", async () => {
     const root = await createTempRoot();
     try {
@@ -410,6 +438,27 @@ describe("device overview", () => {
   });
 });
 
+describe("device overview redaction", () => {
+  it("redacts session ids and timestamps that a device session record carries as free text", async () => {
+    const root = await createTempRoot();
+    try {
+      const now = Date.now();
+      const sessionPath = resolveNeonNodeDeviceSessionPaths(root).sessionPath;
+      await mkdir(dirname(sessionPath), { recursive: true });
+      const record = deviceSession(`session ${fakeMail}`, "studio-mac", "Studio Mac", new Date(now - 60_000).toISOString(), `later ${fakeSecret}`);
+      await writeFile(sessionPath, `${JSON.stringify(record)}\n`, "utf8");
+
+      const overview = await createNeonNodeDeviceOverviewSnapshot(root);
+      const serialized = JSON.stringify(overview);
+
+      assert.equal(overview.devices[0]?.sessions[0]?.sessionId, "session [REDACTED_EMAIL]");
+      assert.doesNotMatch(serialized, new RegExp(`sk_live|owner@example`, "u"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("usage labels", () => {
   it("passes agent labels through the operator redaction", () => {
     const run = createRun("run-usage", "completed", "ok");
@@ -445,6 +494,28 @@ describe("gateway host allowlist", () => {
     const withPort = resolveNeonGatewayHostPolicy({ NEON_GATEWAY_ALLOWED_HOST: "mc.example.org:8443" });
     assert.equal(withPort.allows("mc.example.org:8443"), true);
     assert.equal(withPort.allows("mc.example.org"), false);
+  });
+
+  it("names a set NEON_GATEWAY_ALLOWED_HOST that is no host, in the description and in Doctor", async () => {
+    for (const value of ["https://mc.example.org", "fe80::1", "a.example.org,b.example.org", "mc.example.org/path"]) {
+      assert.match(describeNeonGatewayAllowedHostProblem({ NEON_GATEWAY_ALLOWED_HOST: value }) ?? "", /NEON_GATEWAY_ALLOWED_HOST/u, value);
+      assert.doesNotMatch(describeNeonGatewayAllowedHostProblem({ NEON_GATEWAY_ALLOWED_HOST: value }) ?? "", /example|fe80/u, value);
+    }
+    for (const env of [{}, { NEON_GATEWAY_ALLOWED_HOST: "" }, { NEON_GATEWAY_ALLOWED_HOST: "mc.example.org:8443" }, { NEON_GATEWAY_ALLOWED_HOST: "[fe80::1]" }]) {
+      assert.equal(describeNeonGatewayAllowedHostProblem(env), undefined, JSON.stringify(env));
+    }
+
+    const root = await createTempRoot();
+    try {
+      const gateway = (env: Readonly<Record<string, string>>) =>
+        createNeonDoctorSnapshot(root, { env }).then((snapshot) => snapshot.checks.find((check) => check.id === "gateway"));
+      const malformed = await gateway({ NEON_GATEWAY_ALLOWED_HOST: "https://mc.example.org" });
+      assert.equal(malformed?.state, "warn");
+      assert.ok(malformed?.details.some((line) => line.includes("NEON_GATEWAY_ALLOWED_HOST")));
+      assert.equal((await gateway({ NEON_GATEWAY_ALLOWED_HOST: "mc.example.org" }))?.state, "pass");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("answers 421 to a foreign Host on HTTP and drops the WebSocket upgrade", async () => {
@@ -560,7 +631,7 @@ describe("operator endpoints over HTTP", () => {
 
       try {
         for (const path of paths) {
-          for (const header of ["x-forwarded-for", "x-real-ip", "x-forwarded-host", "forwarded"]) {
+          for (const header of ["x-forwarded-for", "x-real-ip", "x-forwarded-host", "forwarded", "via", "cf-connecting-ip"]) {
             const proxied = await fetch(`${handle.url}${path}`, { headers: { [header]: "203.0.113.5" } });
             assert.equal(proxied.status, 403, `${path} ${header}`);
             assert.deepEqual(await proxied.json(), { error: "loopback-only" });
@@ -572,6 +643,31 @@ describe("operator endpoints over HTTP", () => {
 
         const mapped = await dispatchFromRemotePeer(handle.server, "/api/neon-approvals", "::ffff:127.0.0.1");
         assert.equal(mapped.status, 200);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("loopback lock beyond the operator views", () => {
+  it("refuses the device-session and delivery-queue routes to a non-loopback peer that forges a loopback Host", async () => {
+    const root = await createTempRoot();
+    try {
+      const handle = await listenNeonGatewayHttpServer({ projectRoot: root }, { host: "127.0.0.1", port: 0 });
+      try {
+        for (const path of ["/api/neon-nodes/device-sessions", "/api/neon-delivery/queue"]) {
+          assert.deepEqual(await dispatchFromRemotePeer(handle.server, path, "203.0.113.7"), { status: 403, body: { error: "loopback-only" } }, path);
+          const proxied = await fetch(`${handle.url}${path}`, { headers: { "x-forwarded-for": "203.0.113.5" } });
+          assert.equal(proxied.status, 403, path);
+          assert.equal((await fetch(`${handle.url}${path}`)).status, 200, path);
+        }
+
+        // A route without device or message material still answers a LAN peer.
+        const status = await dispatchFromRemotePeer(handle.server, "/api/neon-gateway/status", "203.0.113.7");
+        assert.equal(status.status, 200);
       } finally {
         await handle.close();
       }

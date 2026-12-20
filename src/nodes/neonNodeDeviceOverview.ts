@@ -1,7 +1,7 @@
 // Adapted from NK Design's Neon runtime for Neonika.
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
-import { redactNeonOperatorText } from "../missionControl/operatorText.js";
+import { redactNeonOperatorLabel, redactNeonOperatorTimestamp } from "../missionControl/operatorText.js";
 import { readFileTailLines } from "../text/fileTail.js";
 import {
   readNeonNodeDeviceSessionAuthority,
@@ -21,8 +21,8 @@ import { resolveNeonNodeTransportPaths } from "./neonNodeTransport.js";
 // so reading it whole is not an option; a device without a poll inside the
 // window reports no contact rather than a guessed one. Fingerprints, token
 // issue ids and the accepting operator stay out of the projection; the names a
-// device reports about itself (display name, id, role) pass the operator
-// redaction.
+// device reports about itself (display name, id, role) and the session ids pass
+// the operator redaction, timestamps leave as ISO or redacted.
 
 export type TNeonNodeDeviceOverviewState = "empty" | "active" | "inactive";
 export type TNeonNodeDeviceContactWindowState = "read" | "missing" | "unreadable";
@@ -77,7 +77,6 @@ export interface ICreateNeonNodeDeviceOverviewOptions {
 
 const defaultContactWindowBytes = 2 * 1024 * 1024;
 const contactWindowMaxLines = 50_000;
-const labelLimit = 120;
 
 export async function createNeonNodeDeviceOverviewSnapshot(
   projectRoot: string,
@@ -145,13 +144,13 @@ function groupSessionsByDevice(
 
 function projectSession(session: INeonNodeDeviceSessionSummary, lastContactAt: string | undefined): INeonNodeDeviceOverviewSession {
   return {
-    sessionId: session.sessionId,
+    sessionId: operatorLabel(session.sessionId),
     state: session.state,
     role: operatorLabel(session.requestedRole),
     grantedScopes: session.grantedScopes,
     blockedScopes: session.blockedScopes,
-    acceptedAt: session.acceptedAt,
-    expiresAt: session.expiresAt,
+    acceptedAt: redactNeonOperatorTimestamp(session.acceptedAt),
+    expiresAt: redactNeonOperatorTimestamp(session.expiresAt),
     ...(lastContactAt ? { lastContactAt } : {})
   };
 }
@@ -216,9 +215,7 @@ function parsePollContact(line: string): { readonly sessionId: string; readonly 
   return { sessionId, heartbeatAt: new Date(heartbeatAt).toISOString() };
 }
 
-function operatorLabel(text: string): string {
-  return redactNeonOperatorText(text, labelLimit);
-}
+const operatorLabel = redactNeonOperatorLabel;
 
 function latestIso(values: readonly (string | undefined)[]): string | undefined {
   let latest: string | undefined;
