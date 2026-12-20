@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Added `service-audit` and a Doctor smoke row that read launchd and the
+  systemd user manager for neonika's own services and flag crash loops by
+  restart rate; the HTTP Doctor stays deterministic and leaves it out.
+- Gave stalled Discord Codex runs one recovery turn instead of hanging until
+  the turn timeout; the progress card shows elapsed minutes and stall notices.
+- Mission Control: approvals, devices, logs and usage views over live APIs; the
+  gateway now answers non-loopback Host headers with 421 unless
+  `NEON_GATEWAY_ALLOWED_HOST` names the host (LAN/tailnet users and node
+  runners that reach it by LAN name must set it).
 - Gave cron jobs an IANA time zone (default `NEON_CRON_TIME_ZONE`, else UTC),
   one-shot `at:` dates, their own prompt and agent, wall-clock active hours, a
   quiet flag, and the onboarding owner; `cron-add` takes them as flags. Zoned
