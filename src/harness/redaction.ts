@@ -6,19 +6,84 @@ interface IRedactionRule {
   readonly replacement: string;
 }
 
-const redactionRules: readonly IRedactionRule[] = [
+// A rule is a regex replacement or, where a regex cannot stay linear, a scan.
+type TRedactionStep = IRedactionRule | ((value: string) => string);
+
+// Vendor token shapes adapted from OpenClaw src/logging/redact-patterns.ts
+// (VENDOR_TOKEN_REDACT_PATTERNS, MIT, see THIRD_PARTY_NOTICES.md), narrowed to
+// the services around Neon. Broad bare prefixes such as `sk_` or `am_` are left
+// out on purpose: they would eat ordinary identifiers like `skills_list`.
+const vendorTokenRules: readonly IRedactionRule[] = [
+  {
+    pattern: /\b(?:glpat|gldt|glptt|glrt|glft|glsoat|glimt|glagent|glwt|glffct|gloas)-[A-Za-z0-9._=-]{20,}/g,
+    replacement: "[REDACTED_SECRET]"
+  },
+  { pattern: /\bGR1348941[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /(_gitlab_session=)[A-Za-z0-9%._-]{20,}/g, replacement: "$1[REDACTED]" },
+  {
+    pattern: /https:\/\/hooks\.slack\.com\/(?:services\/T[A-Z0-9]+\/B[A-Z0-9]+|workflows\/T[A-Z0-9]+\/A[A-Z0-9]+\/[0-9]{17,19})\/[A-Za-z0-9]{20,}/g,
+    replacement: "[REDACTED_WEBHOOK]"
+  },
+  {
+    pattern: /https:\/\/discord(?:app)?\.com\/api\/webhooks\/[0-9]{17,20}\/[A-Za-z0-9_-]{60,}/g,
+    replacement: "[REDACTED_WEBHOOK]"
+  },
+  // Google OAuth access tokens, refresh tokens and client secrets (Gmail/Calendar workers).
+  { pattern: /\bya29\.[0-9A-Za-z_\-./+=]{10,}/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /(^|[^A-Za-z0-9_/])1\/\/0[0-9A-Za-z_\-./+=]{10,}/g, replacement: "$1[REDACTED_SECRET]" },
+  { pattern: /\bGOCSPX-[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\b(?:sk_live|sk_test|rk_live|rk_test)_[A-Za-z0-9]{10,}/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bSG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bx(?:keysib|smtpsib)-[a-f0-9]{64}-[A-Za-z0-9]{16}\b/g, replacement: "[REDACTED_SECRET]" },
+  // Bounded and `=`-free body: an unbounded class that also contains the
+  // terminator backtracks polynomially on long token-like runs.
+  { pattern: /\bATATT[A-Za-z0-9+/_-]{20,300}=[A-Za-z0-9]{8}\b/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bATCTT3xFfG[A-Za-z0-9+/_-]{20,300}=[A-Za-z0-9]{8}\b/g, replacement: "[REDACTED_SECRET]" },
+  // ElevenLabs: `sk_` plus a long hex payload; the hex constraint keeps `sk_` identifiers readable.
+  { pattern: /\bsk_[a-f0-9]{40,}\b/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bnpm_[A-Za-z0-9]{30,}\b/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bpypi-[A-Za-z0-9_-]{30,}/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bdckr_(?:pat|oat)_[A-Za-z0-9_-]{27,32}\b/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bsbp_[a-f0-9]{40}\b/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bhf_[A-Za-z0-9]{30,}\b/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\btvly-[A-Za-z0-9]{10,}\b/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bpplx-[A-Za-z0-9_-]{10,}/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bgsk_[A-Za-z0-9_-]{10,}/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\bxai-[A-Za-z0-9]{30,}\b/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\br8_[A-Za-z0-9]{30,}\b/g, replacement: "[REDACTED_SECRET]" },
+  // Telegram bot tokens: numeric bot id, colon, `AA` secret. The `AA` anchor keeps
+  // Discord snowflakes followed by `:<session part>` out of reach.
+  { pattern: /\b\d{8,10}:AA[A-Za-z0-9_-]{30,}\b/g, replacement: "[REDACTED_SECRET]" }
+];
+
+const redactionRules: readonly TRedactionStep[] = [
+  {
+    // PEM private keys, whole block. First, so no later rule echoes a fragment.
+    // The body is bounded (real keys stay far below 16 KiB) so a BEGIN without END
+    // cannot make every header rescan the rest of a large input.
+    pattern: /-----BEGIN ([A-Z0-9 ]{0,40})PRIVATE KEY-----[\s\S]{0,16384}?-----END \1PRIVATE KEY-----/g,
+    replacement: "[REDACTED_PRIVATE_KEY]"
+  },
+  ...vendorTokenRules,
   {
     // KEY=VALUE / KEY: VALUE for token/secret/key/password-shaped keys. The `:`
-    // alternation also catches `password: hunter2` and `API_KEY: foo`.
-    pattern: /\b([A-Z0-9_]*(?:TOKEN|SECRET|API_KEY|APIKEY|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*\s*[:=]\s*)[^\s"'`]+/gi,
+    // alternation also catches `password: hunter2` and `API_KEY: foo`. The
+    // key is the whole identifier run at a word start that contains a key word,
+    // as before. The key word is found by a lazy lookahead and the run is then
+    // consumed once, instead of `[A-Z0-9_]*KEYWORD[A-Z0-9_]*`, which backtracks
+    // quadratically on long key-word runs. Keys of any length still match.
+    pattern: /\b(?=[A-Z0-9_]*?(?:TOKEN|SECRET|API_KEY|APIKEY|PASSWORD|PASSWD|CREDENTIAL))([A-Z0-9_]+\s*[:=]\s*)[^\s"'`]+/gi,
     replacement: "$1[REDACTED]"
   },
   {
     // URL-embedded credentials: proto://user:pass@host (postgres/https/redis/...).
     // Keeps the scheme + host, drops the userinfo. Runs before bare-token rules so
-    // the password segment is gone before any sub-pattern can echo it.
-    pattern: /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi,
-    replacement: "$1[REDACTED]@"
+    // the password segment is gone before any sub-pattern can echo it. The
+    // scheme is checked by a lookbehind from `://`, so only the run before each
+    // `://` is read, once; a forward scheme run would be rescanned from every
+    // word start inside `a+a+a+…`.
+    pattern: /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi,
+    replacement: "[REDACTED]@"
   },
   {
     // GitHub personal access tokens: classic ghp_/gho_/ghu_/ghs_/ghr_ + fine-grained github_pat_.
@@ -26,8 +91,8 @@ const redactionRules: readonly IRedactionRule[] = [
     replacement: "[REDACTED_SECRET]"
   },
   {
-    // Slack tokens: xoxb-/xoxa-/xoxp-/xoxr-/xoxs-...
-    pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
+    // Slack tokens: xoxb-/xoxa-/xoxe-/xoxp-/xoxr-/xoxs-... and app-level xapp- (Socket Mode).
+    pattern: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}\b/g,
     replacement: "[REDACTED_SECRET]"
   },
   {
@@ -35,26 +100,35 @@ const redactionRules: readonly IRedactionRule[] = [
     pattern: /\bAIza[0-9A-Za-z_-]{30,50}\b/g,
     replacement: "[REDACTED_SECRET]"
   },
-  {
-    // Bare 3-segment base64url JWTs (header starts with eyJ = base64 of `{"`).
-    pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-    replacement: "[REDACTED_SECRET]"
-  },
+  // Bare base64url JWTs and JWEs of any length: see redactDottedTokens.
+  (value) => redactDottedTokens(value, jwtShape),
   {
     pattern: /\b(sk-[A-Za-z0-9_-]{16,})\b/g,
     replacement: "[REDACTED_SECRET]"
   },
+  // Discord bot tokens (id, timestamp, HMAC) of any length: see redactDottedTokens.
+  (value) => redactDottedTokens(value, discordBotTokenShape),
   {
-    pattern: /\b(M[TA][A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,})\b/g,
-    replacement: "[REDACTED_SECRET]"
-  },
-  {
-    pattern: /\b(Authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._~+/=-]{16,}(?=$|[\s"'`,;])/gi,
-    replacement: "$1[REDACTED]"
-  },
-  {
+    // Bearer tokens, also on a folded header line (`Authorization: Bearer\n  …`).
+    // Runs before the Authorization rule, which would otherwise redact the bare
+    // scheme word at the line end and leave the folded token behind.
     pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{18,}(?=$|[\s"'`,;])/gi,
     replacement: "Bearer [REDACTED]"
+  },
+  {
+    // Authorization headers of any credential length. Only a registered scheme
+    // word (Basic, Bearer, Digest, ...) followed by blanks on the same line stays
+    // readable; its credential goes to the next delimiter. Anything else after
+    // the separator, an unknown first word included, goes to the next delimiter
+    // or the line end, so a credential is never mistaken for a scheme. A
+    // backslash ends the value, so an escaped quote in a JSON string is never
+    // split. Quoted keys and values (`"Authorization": "Basic …"`, Python and JS
+    // dicts, escaped JSON) keep their quotes; a quoted key needs a quoted value,
+    // so JSON numbers, null, lists and objects stay untouched. Fixed anchor,
+    // literal schemes, disjoint classes: linear.
+    pattern:
+      /\b((?:Proxy-)?Authorization(?:\\?["']\s*[:=]\s*\\?["']|\s*[:=]\s*(?:\\?["'])?))(?:((?:Basic|Bearer|Digest|Token|Negotiate|NTLM|HOBA|Mutual|AWS4-HMAC-SHA256|ApiKey|DPoP|OAuth)[ \t]+)(?=[^\s"'`,;\\])[^\s"'`,;\\]+|[^\s"'`,;\\][^\r\n"'`,;\\]*)/gi,
+    replacement: "$1$2[REDACTED]"
   },
   {
     pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
@@ -76,9 +150,92 @@ const redactionRules: readonly IRedactionRule[] = [
 
 export function redactText(value: string): string {
   return redactionRules.reduce(
-    (currentValue, rule) => currentValue.replace(rule.pattern, rule.replacement),
+    (currentValue, step) => (typeof step === "function" ? step(currentValue) : currentValue.replace(step.pattern, step.replacement)),
     value
   );
+}
+
+// Dot-separated base64url tokens of any length: JWTs and JWEs (header starts
+// with eyJ = base64 of `{"`) and Discord bot tokens (id, timestamp, HMAC). From
+// each prefix at a word start the token is the run of [A-Za-z0-9_.-]; it is
+// redacted whole when its first three segments reach their minimum lengths
+// (the first counted after the prefix). Trailing dots stay, they end a
+// sentence or a path.
+//
+// A scan instead of a regex: unbounded segments in a regex rescan a run like
+// `eyJ-eyJ-…` from every prefix in it, which is quadratic, and bounded ones let
+// longer tokens through. Here a match resumes behind its run, and a miss
+// resumes behind the prefix's first segment: every prefix inside that segment
+// shares the same following segments with a shorter first one and would miss
+// too. Each segment is read by at most three prefixes.
+interface IDottedTokenShape {
+  /** The token prefix at a word start. */
+  readonly prefix: RegExp;
+  readonly prefixLength: number;
+  readonly minSegmentLengths: readonly [number, number, number];
+  /** JWE with `alg: dir`: an empty second segment, then iv and ciphertext. */
+  readonly allowsEmptySecondSegment?: boolean;
+}
+
+const jwtShape: IDottedTokenShape = {
+  prefix: /\beyJ/g,
+  prefixLength: 3,
+  minSegmentLengths: [10, 10, 10],
+  allowsEmptySecondSegment: true
+};
+const discordBotTokenShape: IDottedTokenShape = { prefix: /\bM[TA]/g, prefixLength: 2, minSegmentLengths: [20, 6, 20] };
+
+function redactDottedTokens(value: string, shape: IDottedTokenShape): string {
+  const prefix = new RegExp(shape.prefix.source, "g");
+  const [firstMin, secondMin, thirdMin] = shape.minSegmentLengths;
+  let output = "";
+  let last = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = prefix.exec(value)) !== null) {
+    const start = match.index;
+    const firstEnd = base64UrlRunEnd(value, start + shape.prefixLength);
+    const secondEnd = value[firstEnd] === "." ? base64UrlRunEnd(value, firstEnd + 1) : -1;
+    const thirdEnd = secondEnd !== -1 && value[secondEnd] === "." ? base64UrlRunEnd(value, secondEnd + 1) : -1;
+    const firstFits = firstEnd - (start + shape.prefixLength) >= firstMin;
+    const emptySecond = shape.allowsEmptySecondSegment === true && secondEnd === firstEnd + 1;
+    // `header..iv.ciphertext.tag`: two segments of at least the third minimum
+    // follow the empty one.
+    const fourthEnd = emptySecond && value[thirdEnd] === "." ? base64UrlRunEnd(value, thirdEnd + 1) : -1;
+    const isToken = emptySecond
+      ? firstFits && thirdEnd - (secondEnd + 1) >= thirdMin && fourthEnd - (thirdEnd + 1) >= thirdMin
+      : firstFits && secondEnd - (firstEnd + 1) >= secondMin && thirdEnd - (secondEnd + 1) >= thirdMin;
+
+    if (!isToken) {
+      prefix.lastIndex = Math.max(firstEnd, start + 1);
+      continue;
+    }
+
+    let end = thirdEnd;
+    while (end < value.length && (value[end] === "." || isBase64UrlChar(value.charCodeAt(end)))) {
+      end += 1;
+    }
+    while (value[end - 1] === ".") {
+      end -= 1;
+    }
+    output += `${value.slice(last, start)}[REDACTED_SECRET]`;
+    last = end;
+    prefix.lastIndex = end;
+  }
+
+  return last === 0 ? value : output + value.slice(last);
+}
+
+function base64UrlRunEnd(value: string, from: number): number {
+  let index = from;
+  while (index < value.length && isBase64UrlChar(value.charCodeAt(index))) {
+    index += 1;
+  }
+  return index;
+}
+
+function isBase64UrlChar(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 45;
 }
 
 // Filesystem roots / path-shaped strings are NOT caught by redactText (they are
@@ -98,7 +255,16 @@ export interface IRedactSnapshotTextOptions {
 // of truth for the previously-duplicated redactIndexerText/redactActivityText
 // helpers; each call site passes its own previewLimit to keep byte-identical output.
 export function redactSnapshotText(value: string, options: IRedactSnapshotTextOptions): string {
-  const redacted = redactText(value).replace(SNAPSHOT_PATH_PATTERN, "$1[REDACTED_PATH]").trim();
+  return boundRedactedSnapshotText(redactText(value), options);
+}
+
+/**
+ * The path strip, trim and length bound of redactSnapshotText for text that
+ * already went through redactText, so a caller with its own pass in between
+ * (the Mission Control operator views) does not run every rule twice.
+ */
+function boundRedactedSnapshotText(alreadyRedacted: string, options: IRedactSnapshotTextOptions): string {
+  const redacted = alreadyRedacted.replace(SNAPSHOT_PATH_PATTERN, "$1[REDACTED_PATH]").trim();
 
   if (redacted.length <= options.previewLimit) {
     return redacted;
@@ -112,11 +278,16 @@ export function redactHarnessEvent(event: TCodexHarnessEvent): TCodexHarnessEven
     case "assistant-delta":
       return { ...event, text: redactText(event.text) };
     case "tool-start":
-      return event.toolCallId ? { ...event, toolCallId: redactText(event.toolCallId) } : event;
+      return {
+        ...event,
+        ...(event.toolCallId ? { toolCallId: redactText(event.toolCallId) } : {}),
+        ...(event.detail ? { detail: redactText(event.detail) } : {})
+      };
     case "tool-output":
       return {
         ...event,
         ...(event.toolCallId ? { toolCallId: redactText(event.toolCallId) } : {}),
+        ...(event.detail ? { detail: redactText(event.detail) } : {}),
         output: redactText(event.output)
       };
     case "file-write":
