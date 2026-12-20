@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 /**
  * Adapted in part from OpenClaw src/channels/streaming.ts and src/agents/tool-display-config.ts.
  * See THIRD_PARTY_NOTICES.md for attribution and license details.
@@ -11,6 +14,7 @@ import {
   registerNeonDiscordStopAction,
   type INeonDiscordRunControlRuntime
 } from "./discordRunControl.js";
+import { readNeonRunStallMarker, type INeonRunStallMarker } from "./runStallWatchdog.js";
 
 export interface INeonDiscordProgressCardTransport {
   post(
@@ -131,6 +135,9 @@ export interface INeonDiscordProgressSteps {
   readonly count: number;
   readonly lines: readonly string[];
   readonly label?: string;
+  readonly elapsedMs?: number;
+  /** Stall watchdog lines under the steps; they never count as a step. */
+  readonly notices?: readonly string[];
 }
 
 // Layout rebuilt after OpenClaw's channel progress draft
@@ -138,6 +145,10 @@ export interface INeonDiscordProgressSteps {
 // seed-stable personality label on top, then compacted per-tool lines.
 const MAX_PROGRESS_STEP_LINES = 8;
 const MAX_PROGRESS_LINE_CHARS = 120;
+// Long document runs take many minutes; without a visible clock the card sits
+// on one tool line and looks frozen.
+const ELAPSED_REFRESH_MS = 60_000;
+const ELAPSED_REFRESH_LIMIT_MS = 3 * 60 * 60_000;
 
 const NEON_PROGRESS_LABELS = [
   "Working",
@@ -197,13 +208,44 @@ function createProgressCardHandle(input: {
   let editChain = Promise.resolve();
   let finished = false;
   let finishResultPromise: Promise<INeonDiscordProgressCardFinishResult> | undefined;
+  // Quiet since this instant; the warning counts up with the elapsed ticker.
+  let stallQuietSinceMs: number | undefined;
+  let stallRecovery: string | undefined;
+  const startedAtMs = input.now().getTime();
 
-  const desiredBody = (): string =>
-    renderNeonDiscordProgressCard(desiredState, {
+  const desiredBody = (): string => {
+    const stallWarning = stallQuietSinceMs === undefined
+      ? undefined
+      : renderNeonDiscordStallWarning(input.now().getTime() - stallQuietSinceMs);
+    const notices = [stallRecovery, stallWarning].filter((notice): notice is string => notice !== undefined);
+    return renderNeonDiscordProgressCard(desiredState, {
       count: stepCount,
       lines: stepLines,
-      label: input.label
+      label: input.label,
+      elapsedMs: input.now().getTime() - startedAtMs,
+      ...(notices.length > 0 ? { notices } : {})
     });
+  };
+
+  const applyStallMarker = (marker: INeonRunStallMarker): void => {
+    switch (marker.stage) {
+      case "warning":
+      case "recovery-warning":
+        stallQuietSinceMs = input.now().getTime() - marker.idleMs;
+        return;
+      case "resumed":
+        stallQuietSinceMs = undefined;
+        return;
+      case "recovery-start":
+        stallQuietSinceMs = undefined;
+        stallRecovery = renderNeonDiscordStallRecovery(marker.idleMs);
+        return;
+      case "abort":
+      case "recovery-abort":
+        // The restart line or the terminal state follows right after.
+        return;
+    }
+  };
 
   const queueEdit = (body: string, rows: readonly TNeonDiscordActionRow[]): void => {
     currentBody = body;
@@ -235,10 +277,48 @@ function createProgressCardHandle(input: {
     queueEdit(body, input.activeRows);
   };
 
+  const scheduleFlush = (): void => {
+    if (desiredBody() === currentBody) {
+      return;
+    }
+    const waitMs = Math.max(0, input.minUpdateMs - (input.now().getTime() - lastEditAtMs));
+    if (waitMs === 0) {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      flushDesired();
+      return;
+    }
+    if (!timer) {
+      timer = setTimeout(flushDesired, waitMs);
+    }
+  };
+
+  // Refreshes the minute counter while a tool runs silently. A pending
+  // throttled edit already carries the current minute.
+  // Capped so a handle whose run never reaches finish() cannot edit forever.
+  const elapsedTicker = setInterval(() => {
+    if (finished || input.now().getTime() - startedAtMs > ELAPSED_REFRESH_LIMIT_MS) {
+      clearInterval(elapsedTicker);
+      return;
+    }
+    if (!timer && stepCount > 0) {
+      flushDesired();
+    }
+  }, ELAPSED_REFRESH_MS);
+  elapsedTicker.unref();
+
   return {
     messageId: input.messageId,
     observe(event) {
       if (finished) {
+        return;
+      }
+      const stallMarker = readNeonRunStallMarker(event);
+      if (stallMarker) {
+        applyStallMarker(stallMarker);
+        scheduleFlush();
         return;
       }
       desiredState = progressStateFromHarnessEvent(event);
@@ -258,27 +338,14 @@ function createProgressCardHandle(input: {
           }
         }
       }
-      if (desiredBody() === currentBody) {
-        return;
-      }
-      const waitMs = Math.max(0, input.minUpdateMs - (input.now().getTime() - lastEditAtMs));
-      if (waitMs === 0) {
-        if (timer) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
-        flushDesired();
-        return;
-      }
-      if (!timer) {
-        timer = setTimeout(flushDesired, waitMs);
-      }
+      scheduleFlush();
     },
     finish(status) {
       if (finishResultPromise) {
         return finishResultPromise;
       }
       finished = true;
+      clearInterval(elapsedTicker);
       if (timer) {
         clearTimeout(timer);
         timer = undefined;
@@ -309,15 +376,30 @@ export function renderNeonDiscordProgressCard(
     return terminalBody;
   }
 
+  const notices = steps?.notices?.length ? `\n${steps.notices.join("\n")}` : "";
   if (state === "queued" || !steps || steps.count === 0 || steps.lines.length === 0) {
-    return "⏳ Auftrag angenommen\nStatus: Wird vorbereitet …\n\nDu kannst diesen Lauf hier stoppen.";
+    return `⏳ Auftrag angenommen\nStatus: Wird vorbereitet …${notices}\n\nDu kannst diesen Lauf hier stoppen.`;
   }
 
   const label = steps.label ?? "Working";
+  const elapsedMinutes = Math.floor((steps.elapsedMs ?? 0) / 60_000);
+  const elapsed = elapsedMinutes >= 1 ? ` · seit ${elapsedMinutes} Min` : "";
   const suffix = state === "finalizing" ? " · ✍️ Antwort entsteht" : "";
-  const header = `**${label} …** · Schritt ${steps.count}${suffix}`;
+  const header = `**${label} …** · Schritt ${steps.count}${elapsed}${suffix}`;
   const lines = steps.lines.slice(-MAX_PROGRESS_STEP_LINES).map(compactProgressLine).join("\n");
-  return `${header}\n${lines}\n\nDu kannst diesen Lauf hier stoppen.`;
+  return `${header}\n${lines}${notices}\n\nDu kannst diesen Lauf hier stoppen.`;
+}
+
+export function renderNeonDiscordStallWarning(idleMs: number): string {
+  return `⚠️ Seit ${wholeMinutes(idleMs)} Min keine Aktivität`;
+}
+
+export function renderNeonDiscordStallRecovery(idleMs: number): string {
+  return `🔁 Nach ${wholeMinutes(idleMs)} Min ohne Aktivität abgebrochen, neuer Anlauf`;
+}
+
+function wholeMinutes(ms: number): number {
+  return Math.max(1, Math.floor(ms / 60_000));
 }
 
 // Per-tool emoji+title registry rebuilt after OpenClaw's tool-display-config

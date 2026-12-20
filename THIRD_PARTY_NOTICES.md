@@ -27,8 +27,9 @@ repository's MIT license.
 
 ## NK Design Neon Runtime
 
-The Memory, live-indexer, redaction hardening and Slack channel below was adapted from NK Design's
-first-party Neon runtime for Neonika. Copyright (c) NK Design; included with
+The Memory, live-indexer, redaction and run stall watchdog hardening and the
+Slack channel below were adapted from NK Design's first-party Neon runtime for
+Neonika. Copyright (c) NK Design; included with
 owner permission under this repository's MIT license.
 
 | Neonika file | Adapted surface |
@@ -48,12 +49,19 @@ owner permission under this repository's MIT license.
 | `src/memory/neonMemoryDbOpen.ts` | SQLite open policy |
 | `src/memory/neonMemoryEmbeddingBackfill.ts` | Gated embedding backfill |
 | `src/memory/neonMemoryRecallTelemetry.ts` | Recall-gap telemetry |
+| `src/gateway/runStallWatchdog.ts` | Run stall watchdog with one recovery turn |
+| `src/gateway/runStallWatchdogSmoke.ts` | Stall watchdog smoke through the Discord tap |
+| `src/gateway/discordProgressCard.ts` | Elapsed minutes and stall notices on the progress card |
+| `src/harness/codexAppServerHarness.ts` | Thread and turn scoping, turn-state and activity reporting |
+| `src/harness/threadRun.ts` | Turn id on projected errors |
+| `src/harness/types.ts` | Harness turn-state and activity callbacks |
 | `test/memory-index-activity.test.ts` | Memory activity coverage |
 | `test/memory-maintenance-gate.test.ts` | Maintenance gate coverage |
 | `test/neon-memory-db-open.test.ts` | SQLite policy coverage |
 | `test/neon-memory-embedding-backfill.test.ts` | Backfill coverage |
 | `test/redaction-linear-rules.test.ts` | Linear rule and backtracking coverage |
 | `test/redaction-vendor-tokens.test.ts` | Vendor token coverage |
+| `test/run-stall-watchdog.test.ts` | Stall watchdog coverage |
 | `test/slack-channel-dispatch.test.ts` | Slack dispatch and reply format coverage |
 | `test/slack-inbound.test.ts` | Slack configuration, parsing and admission coverage |
 | `test/slack-tap.test.ts` | Socket Mode, Web API, tap and outbound gate coverage |
@@ -140,6 +148,7 @@ the constant originated upstream.
 | `src/secrets/secretRefs.ts` | `src/config/redact-snapshot.secret-ref.ts` | shape-validation approach, rebuilt for `op://` strings |
 | `src/gateway/discordProgressCard.ts` | `src/channels/streaming.ts`, `src/agents/tool-display-config.ts` | progress-draft layout and tool display labels |
 | `src/gateway/discordRecoveryFlow.ts` | `extensions/discord/src/approval-handler.runtime.ts` | owner-bound expiring recovery card pattern |
+| `src/gateway/runStallWatchdog.ts` | `src/sessions/session-controller.watchdog-state.ts`, `src/auto-reply/reply/stalled-turn-recovery.ts` | warning after 2 min without progress, quiet tools tolerated for 15 min, single recovery run over the same session |
 | `src/gateway/discordShadowTap.ts` | `src/channels/status-reactions.ts` | terminal-safe status-reaction lifecycle |
 | `src/gateway/discordThreadWorkspace.ts` | `extensions/discord/src/monitor/thread-title.ts` | bounded thread-title heuristic |
 | `src/gateway/discordUiColors.ts` | `extensions/discord/src/ui-colors.ts`, `extensions/discord/src/approval-handler.runtime.ts` | shared accent, severity and expiry presentation |

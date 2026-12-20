@@ -2081,6 +2081,37 @@ export {
   type TNeonRunLifecycleDecisionState
 } from "./gateway/inFlightRunRegistry.js";
 export {
+  buildNeonRunStallRecoveryPrompt,
+  classifyNeonRunExternalAction,
+  createNeonRunStallMarkerEvent,
+  decideNeonRunStall,
+  NEON_RUN_STALL_ABORT_MS,
+  NEON_RUN_STALL_INTERRUPT_FAILED_MESSAGE,
+  NEON_RUN_STALL_RECOVERY_FAILED_MESSAGE,
+  NEON_RUN_STALL_RECOVERY_PROMPT,
+  NEON_RUN_STALL_TOOL_ABORT_MS,
+  NEON_RUN_STALL_WARN_MS,
+  NEON_RUN_STALL_WATCHDOG_TOOL_NAME,
+  readNeonRunStallMarker,
+  resolveNeonRunStallWatchdogConfig,
+  withNeonRunStallWatchdog,
+  type INeonRunExternalAction,
+  type INeonRunStallMarker,
+  type INeonRunStallScheduler,
+  type INeonRunStallTurn,
+  type INeonRunStallWatchdogConfig,
+  type INeonRunStallWatchdogOptions,
+  type TNeonRunStallDecision,
+  type TNeonRunStallStage
+} from "./gateway/runStallWatchdog.js";
+export {
+  evaluateNeonRunStallWatchdogSmoke,
+  renderNeonRunStallWatchdogSmokeReport,
+  runNeonRunStallWatchdogSmoke,
+  type INeonRunStallWatchdogSmokeOptions,
+  type INeonRunStallWatchdogSmokeReport
+} from "./gateway/runStallWatchdogSmoke.js";
+export {
   createNeonSessionActorQueue,
   NeonSessionActorQueue,
   NEON_SESSION_ACTOR_QUEUE_DEFAULT_MAX_IDLE_MS,
@@ -2826,6 +2857,7 @@ export type {
   ICodexSessionBinding,
   IMemoryAttachment,
   IMemoryExcerpt,
+  TAgentHarnessTurnState,
   TAgentRuntime,
   TCodexHarnessEvent,
   THarnessRunMode,
@@ -3336,6 +3368,8 @@ export {
   pickNeonProgressLabel,
   progressLineFromHarnessEvent,
   renderNeonDiscordProgressCard,
+  renderNeonDiscordStallRecovery,
+  renderNeonDiscordStallWarning,
   shouldStartNeonDiscordProgressCard,
   type INeonDiscordProgressCardFinishResult,
   type INeonDiscordProgressCardHandle,

@@ -357,6 +357,15 @@ describe("Neonika CLI runtime entry points", () => {
     assert.doesNotMatch(stdout, /ReferenceError/);
   });
 
+  it("runs run-stall-watchdog-smoke through the real top-level dispatch", async () => {
+    const stdout = await runCli(["run-stall-watchdog-smoke"]);
+
+    assert.match(stdout, /Harness turns: 2 \(1 \+ exactly one recovery\)/u);
+    assert.match(stdout, /Run status: completed\nReplies delivered: 1\n/u);
+    assert.match(stdout, /Run status: failed\nReplies delivered: 0\nRecovery cards started: 1/u);
+    assert.match(stdout, /Verdict: pass/u);
+  });
+
   it("keeps run-lifecycle-codex-live-smoke opt-in by default", async () => {
     const stdout = await runCli(["run-lifecycle-codex-live-smoke"]);
 
