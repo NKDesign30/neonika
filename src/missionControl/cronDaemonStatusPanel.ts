@@ -1,7 +1,22 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { access } from "node:fs/promises";
 
 import type { INeonAutomationJob } from "../automation/neonAutomation.js";
+import {
+  readNeonCronJobHealth,
+  selectNeonCronJobHealth,
+  type INeonCronJobHealth
+} from "../automation/cronJobHealth.js";
+import { parseNeonCronSchedule, type TNeonCronSchedule } from "../automation/cronSchedule.js";
+import {
+  projectNeonCronStoreJobs,
+  readNeonCronStoreEvents,
+  type INeonCronStoreJob
+} from "../automation/cronStore.js";
 import { createNeonCronStoreAutomationSnapshot } from "../automation/cronStoreSnapshot.js";
+import type { INeonHeartbeatActiveHours } from "../automation/heartbeatActiveHours.js";
 import {
   resolveNeonCronTimerGate,
   type INeonCronTimerGate
@@ -21,6 +36,7 @@ import {
   resolveNeonScheduledAgentExecutionGate,
   type INeonScheduledAgentExecutionGate
 } from "../automation/scheduledAgentExecution.js";
+import { redactNeonOperatorText } from "./operatorText.js";
 
 /**
  * Read-only Mission-Control panel for the cron daemon tick driver
@@ -36,14 +52,39 @@ import {
  * never arms the gate, runs a tick, or writes anything. The panel renderer is
  * pure over that snapshot and contains no fabricated data; when no snapshot is
  * supplied the dashboard renders an explicit "not loaded" empty state.
+ *
+ * Each job also carries its scheduled-turn fields and run state for the
+ * Mission Control cron view. Free text (label, prompt, failure reason) goes
+ * through the operator view redaction first, and the prompt only as a short
+ * preview: the browser never receives the prompt itself or the owner id.
  */
 export interface INeonCronDaemonStatusJob {
   readonly id: string;
+  /** Redacted operator-facing name. */
+  readonly label?: string;
   readonly schedule: string;
+  readonly scheduleKind: TNeonCronSchedule["kind"];
+  /** Instant of a one-shot `at:` job. */
+  readonly oneShotAt?: string;
+  /** IANA zone the schedule is read in; absent means UTC. */
+  readonly timeZone?: string;
   readonly intervalMinutes?: number;
   readonly state: INeonAutomationJob["state"];
   readonly nextRunAt?: string;
   readonly lastEmittedWindow?: string;
+  /** Redacted, whitespace-folded start of the job's prompt. */
+  readonly promptPreview?: string;
+  readonly agentId?: string;
+  /** Wall-clock window in `timeZone`. */
+  readonly activeHours?: INeonHeartbeatActiveHours;
+  readonly quiet: boolean;
+  /** Failed turns in a row of the current job definition. */
+  readonly failures: number;
+  readonly backoffUntil?: string;
+  /** Set when the failure streak paused the job. */
+  readonly pausedAt?: string;
+  /** Redacted reason of the latest failure. */
+  readonly lastFailure?: string;
 }
 
 export interface INeonCronDaemonStatusSnapshot {
@@ -68,6 +109,10 @@ export interface ICreateNeonCronDaemonStatusSnapshotOptions {
   readonly now?: () => Date;
 }
 
+const labelLimit = 80;
+const promptPreviewLimit = 140;
+const lastFailureLimit = 240;
+
 export async function createNeonCronDaemonStatusSnapshot(
   projectRoot: string,
   options: ICreateNeonCronDaemonStatusSnapshotOptions = {}
@@ -77,26 +122,25 @@ export async function createNeonCronDaemonStatusSnapshot(
   const executionGate = resolveNeonScheduledAgentExecutionGate(options.env ?? process.env);
   const cursorPath = resolveNeonCronDaemonCursorPath(projectRoot);
   const livePath = resolveNeonCronDaemonLivePath(projectRoot);
-  const [cursorPresent, cursor, daemon] = await Promise.all([
+  const [cursorPresent, cursor, daemon, storeEvents, health] = await Promise.all([
     fileExists(cursorPath),
     readNeonCronDaemonCursor(cursorPath),
-    readNeonCronDaemonLiveState(livePath)
+    readNeonCronDaemonLiveState(livePath),
+    readNeonCronStoreEvents(projectRoot),
+    readNeonCronJobHealth(projectRoot)
   ]);
   const daemonStale = daemon ? isNeonCronDaemonStale(daemon, now.getTime()) : false;
+  const storeJobs = projectNeonCronStoreJobs(storeEvents);
   const automation = await createNeonCronStoreAutomationSnapshot(projectRoot, {
     generatedAt: now,
-    lastRunAtByJobId: cursor.emitted
+    lastRunAtByJobId: cursor.emitted,
+    storeJobs,
+    health
   });
+  const storeJobsById = new Map(storeJobs.map((job) => [job.id, job]));
   const jobs: INeonCronDaemonStatusJob[] = automation.jobs
     .filter((job) => job.kind === "cron")
-    .map((job) => ({
-      id: job.id,
-      schedule: job.schedule,
-      ...(job.intervalMinutes !== undefined ? { intervalMinutes: job.intervalMinutes } : {}),
-      state: job.state,
-      ...(job.nextRunAt ? { nextRunAt: job.nextRunAt } : {}),
-      ...(cursor.emitted[job.id] ? { lastEmittedWindow: cursor.emitted[job.id] } : {})
-    }));
+    .map((job) => projectCronStatusJob(job, storeJobsById.get(job.id), health, cursor.emitted[job.id]));
 
   return {
     generatedAt: now.toISOString(),
@@ -113,6 +157,40 @@ export async function createNeonCronDaemonStatusSnapshot(
       outboundSent: (daemon?.deliveredRunsTotal ?? 0) > 0,
       wroteLiveRun: (daemon?.executedRunsTotal ?? 0) > 0
     }
+  };
+}
+
+function projectCronStatusJob(
+  job: INeonAutomationJob,
+  stored: INeonCronStoreJob | undefined,
+  health: INeonCronJobHealth,
+  lastEmittedWindow: string | undefined
+): INeonCronDaemonStatusJob {
+  const parsed = parseNeonCronSchedule(job.schedule);
+  const entry = stored ? selectNeonCronJobHealth(health, stored) : undefined;
+  const label = job.label.trim();
+
+  return {
+    id: job.id,
+    ...(label ? { label: redactNeonOperatorText(label, labelLimit) } : {}),
+    schedule: job.schedule,
+    scheduleKind: parsed.kind,
+    ...(parsed.kind === "at" ? { oneShotAt: new Date(parsed.atMs).toISOString() } : {}),
+    ...(job.timeZone ? { timeZone: job.timeZone } : {}),
+    ...(job.intervalMinutes !== undefined ? { intervalMinutes: job.intervalMinutes } : {}),
+    state: job.state,
+    ...(job.nextRunAt ? { nextRunAt: job.nextRunAt } : {}),
+    ...(lastEmittedWindow ? { lastEmittedWindow } : {}),
+    ...(stored?.prompt
+      ? { promptPreview: redactNeonOperatorText(stored.prompt.replace(/\s+/gu, " "), promptPreviewLimit) }
+      : {}),
+    ...(stored?.agentId ? { agentId: stored.agentId } : {}),
+    ...(stored?.activeHours ? { activeHours: { start: stored.activeHours.start, end: stored.activeHours.end } } : {}),
+    quiet: stored?.quiet === true,
+    failures: entry?.consecutiveFailures ?? 0,
+    ...(job.backoffUntil ? { backoffUntil: job.backoffUntil } : {}),
+    ...(entry?.autoDisabledAt ? { pausedAt: entry.autoDisabledAt } : {}),
+    ...(entry?.lastFailure ? { lastFailure: redactNeonOperatorText(entry.lastFailure, lastFailureLimit) } : {})
   };
 }
 

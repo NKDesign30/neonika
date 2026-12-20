@@ -82,12 +82,14 @@ NK Design; included with owner permission under this repository's MIT license.
 | `src/missionControl/approvalInbox.ts` | Read-only approval inbox over delivery, runner-service, node-action and plan stores |
 | `src/missionControl/logTail.ts` | Runtime and node-runner log tail with stale detection |
 | `src/missionControl/logSourceServices.ts` | Log source service states from the service audit |
+| `src/missionControl/cronDaemonStatusPanel.ts` | Scheduled-turn fields and run state per job on `/api/neon-cron`, prompts only as redacted previews |
 | `src/nodes/neonNodeDeviceOverview.ts` | Device and pairing overview with bounded poll tail |
 | `src/nodes/neonNodeDeviceSessions.ts` | Device session authority reader |
 | `ui/src/ui/views/approvals.ts` | Approvals view |
 | `ui/src/ui/views/devices.ts` | Devices view |
 | `ui/src/ui/views/logs.ts` | Log tail view |
 | `ui/src/ui/views/usage.ts` | Usage view with token breakdowns |
+| `ui/src/ui/views/cron.ts` | Cron view with zone, local next run, prompt preview, agent, active hours, quiet flag, failures, pause and proposals |
 | `ui/src/ui/format.ts` | Locale-aware number, date and relative time formatting |
 | `ui/src/i18n/lib/translate.ts` | Fallback and plural translation helpers |
 | `ui/src/i18n/locales/en.ts`, `ui/src/i18n/locales/de.ts` | Operator view strings |
@@ -106,7 +108,9 @@ NK Design; included with owner permission under this repository's MIT license.
 | `test/fixtures/service-audit-fixtures.ts` | Neutral launchd and systemd fixtures |
 | `test/mission-control-operator-views.test.ts` | Operator view, host allowlist and log tail coverage |
 | `test/mission-control-operator-text.test.ts` | Operator redaction coverage |
+| `test/cron-daemon-status-panel.test.ts` | Cron status fields, run state and prompt redaction coverage |
 | `ui/src/ui/views/operator-views.test.ts` | Operator view rendering coverage |
+| `ui/src/ui/views/cron.test.ts` | Cron view rendering coverage |
 | `test/slack-channel-dispatch.test.ts` | Slack dispatch and reply format coverage |
 | `test/slack-inbound.test.ts` | Slack configuration, parsing and admission coverage |
 | `test/slack-tap.test.ts` | Socket Mode, Web API, tap and outbound gate coverage |

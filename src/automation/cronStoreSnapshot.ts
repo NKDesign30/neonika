@@ -29,6 +29,8 @@ export interface ICreateNeonCronStoreAutomationSnapshotOptions {
   readonly lastRunAtByJobId?: Readonly<Record<string, string>>;
   /** Failure streaks, backoffs and pauses; read from the project when omitted. */
   readonly health?: INeonCronJobHealth;
+  /** Projected store jobs; read from the project when omitted. */
+  readonly storeJobs?: readonly INeonCronStoreJob[];
 }
 
 export async function createNeonCronStoreAutomationSnapshot(
@@ -42,7 +44,7 @@ export async function createNeonCronStoreAutomationSnapshot(
     ...(options.forceCronJobId ? { forceCronJobId: options.forceCronJobId } : {}),
     ...(options.lastRunAtByJobId ? { lastRunAtByJobId: options.lastRunAtByJobId } : {})
   });
-  const storeJobs = projectNeonCronStoreJobs(await readNeonCronStoreEvents(projectRoot));
+  const storeJobs = options.storeJobs ?? projectNeonCronStoreJobs(await readNeonCronStoreEvents(projectRoot));
   const runtimeJobs = buildNeonCronStoreAutomationJobs(storeJobs, {
     generatedAt,
     lastRunAtByJobId: options.lastRunAtByJobId ?? {},

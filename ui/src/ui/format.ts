@@ -86,6 +86,27 @@ export function fmtDateTime(iso: string | undefined, locale: Locale): string {
   }).format(date);
 }
 
+// "Mi., 03.06., 09:00 MESZ": the wall clock of a given IANA zone, for schedules
+// that run in their own zone. "—" for a zone the browser does not know.
+export function fmtZonedDateTime(iso: string | undefined, locale: Locale, timeZone: string): string {
+  const date = parseDate(iso);
+  if (!date) return "—";
+  try {
+    return new Intl.DateTimeFormat(LOCALE_TAGS[locale], {
+      weekday: "short",
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZone,
+      timeZoneName: "short",
+    }).format(date);
+  } catch {
+    return "—";
+  }
+}
+
 // "18:48:09", for log lines.
 export function fmtClock(iso: string | undefined, locale: Locale): string {
   const date = parseDate(iso);
