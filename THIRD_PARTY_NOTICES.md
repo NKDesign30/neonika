@@ -27,8 +27,8 @@ repository's MIT license.
 
 ## NK Design Neon Runtime
 
-The Memory, live-indexer and redaction hardening below was adapted from NK Design's
-first-party Neon runtime for Neonika. Copyright (c) NK Design; included with
+The Memory, live-indexer, redaction hardening and scheduled-turn cron fields below
+were adapted from NK Design's first-party Neon runtime for Neonika. Copyright (c) NK Design; included with
 owner permission under this repository's MIT license.
 
 | Neonika file | Adapted surface |
@@ -40,8 +40,12 @@ owner permission under this repository's MIT license.
 | `src/memory/neonMemoryDbOpen.ts` | SQLite open policy |
 | `src/memory/neonMemoryEmbeddingBackfill.ts` | Gated embedding backfill |
 | `src/memory/neonMemoryRecallTelemetry.ts` | Recall-gap telemetry |
+| `src/automation/cronSchedule.ts` | IANA wall-clock cron slots across DST changes |
+| `src/automation/cronStore.ts` | Scheduled-turn job fields: zone, one-shot time, prompt, agent, active hours, quiet flag, owner |
 | `test/memory-index-activity.test.ts` | Memory activity coverage |
 | `test/memory-maintenance-gate.test.ts` | Maintenance gate coverage |
+| `test/cron-scheduled-turns.test.ts` | Scheduled-turn store, daemon and `cron-add` coverage |
+| `test/cron-zoned-schedule.test.ts` | Zoned cron slot coverage |
 | `test/neon-memory-db-open.test.ts` | SQLite policy coverage |
 | `test/neon-memory-embedding-backfill.test.ts` | Backfill coverage |
 | `test/redaction-linear-rules.test.ts` | Linear rule and backtracking coverage |
@@ -134,6 +138,7 @@ the constant originated upstream.
 | `src/gateway/discordUiColors.ts` | `extensions/discord/src/ui-colors.ts`, `extensions/discord/src/approval-handler.runtime.ts` | shared accent, severity and expiry presentation |
 | `src/harness/threadRun.ts` | `src/agents/tool-display-config.ts` | bounded tool-detail extraction keys |
 | `src/harness/redaction.ts` | `src/logging/redact-patterns.ts` | `VENDOR_TOKEN_REDACT_PATTERNS` vendor token shapes, narrowed |
+| `src/automation/cronSchedule.ts` | `src/cron/active-hours.ts` | active hours compared on the wall clock of the job's IANA zone |
 
 ### MIT License
 

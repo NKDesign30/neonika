@@ -44,6 +44,7 @@ import {
   renderNeonCronDeliveryPreview,
   renderNeonCronStoreJobs,
   processNeonCronCommand,
+  resolveNeonCronDefaultTimeZone,
   resolveNeonCronMutation,
   resolveNeonCronStoreGate,
   type IResolveNeonCronMutationInput,
@@ -419,6 +420,9 @@ import {
   renderNeonSlashCompletions,
   computeNeonNextRunAtMs,
   describeNeonCronSchedule,
+  formatNeonZonedWindowKey,
+  isNeonValidTimeZone,
+  resolveNeonZonedWallClock,
   renderNeonSessionsReport,
   loadNeonAgentProfiles,
   resolveNeonAgentAttachment,
@@ -721,7 +725,7 @@ const commands: Record<string, ICommand> = {
   },
   "cron-add": {
     description:
-      "Add a persisted operator cron job: cron-add <id> <schedule> <label...>. Requires NEON_CRON_STORE_ENABLED=ready.",
+      "Add a persisted operator cron job owned by the onboarding identity: cron-add <id> <schedule|at:YYYY-MM-DDTHH:MM> <label...> [--tz <IANA zone>] [--prompt <text>] [--agent <id>] [--active-hours HH:MM-HH:MM] [--quiet]. The zone defaults to NEON_CRON_TIME_ZONE, else UTC. Requires NEON_CRON_STORE_ENABLED=ready.",
     run: runCronAdd
   },
   "cron-edit": {
@@ -1436,7 +1440,7 @@ const commands: Record<string, ICommand> = {
   },
   "cron-next-run": {
     description:
-      "Compute the next 3 UTC run times for a cron schedule: cron-next-run \"<expr>\" [--now <ISO>]. Supports 5-field cron, every-<N>m|h|d, manual-only. Pure, no timer armed.",
+      "Compute the next 3 run times for a cron schedule: cron-next-run \"<expr>\" [--now <ISO>] [--tz <IANA zone>]. Supports 5-field cron, every-<N>m|h|d, at:<ISO>, manual-only. Pure, no timer armed.",
     run: runCronNextRunSmoke
   },
   tools: {
@@ -8613,11 +8617,17 @@ async function runChatCompletionsSmoke(): Promise<string> {
 function runCronNextRunSmoke(): string {
   const args = process.argv.slice(3);
   let nowIso: string | undefined;
+  let timeZone: string | undefined;
   const scheduleParts: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--now") {
       nowIso = args[index + 1];
+      index += 1;
+      continue;
+    }
+    if (arg === "--tz") {
+      timeZone = args[index + 1]?.trim();
       index += 1;
       continue;
     }
@@ -8632,19 +8642,26 @@ function runCronNextRunSmoke(): string {
     throw new Error(`Invalid --now timestamp: ${nowIso ?? ""}`);
   }
 
+  if (timeZone !== undefined && !isNeonValidTimeZone(timeZone)) {
+    throw new Error(`Unknown time zone for --tz: ${timeZone}`);
+  }
+
   const runs: string[] = [];
   let cursor = nowMs;
   for (let index = 0; index < 3; index += 1) {
-    const next = computeNeonNextRunAtMs(schedule, cursor);
+    const next = computeNeonNextRunAtMs(schedule, cursor, timeZone ? { timeZone } : {});
     if (next === undefined) {
       break;
     }
-    runs.push(new Date(next).toISOString());
+    runs.push(
+      new Date(next).toISOString() +
+        (timeZone ? ` = ${formatNeonZonedWindowKey(resolveNeonZonedWallClock(next, timeZone), timeZone)}` : "")
+    );
     cursor = next;
   }
 
   return [
-    `Cron schedule: ${describeNeonCronSchedule(schedule)}`,
+    `Cron schedule: ${describeNeonCronSchedule(schedule, timeZone)}`,
     `Now (UTC): ${new Date(nowMs).toISOString()}`,
     runs.length > 0 ? "Next runs (UTC):" : "Next runs: none within look-ahead window",
     ...runs.map((run, index) => `  ${index + 1}. ${run}`)
@@ -9753,19 +9770,60 @@ async function runCronStoreList(): Promise<string> {
 }
 
 async function runCronAdd(): Promise<string> {
+  // Function-local: commands run during top-level await, before later module constants exist.
+  const cronAddUsage =
+    "Usage: cron-add <id> <schedule|at:YYYY-MM-DDTHH:MM> <label...> [--tz <zone>] [--prompt <text>] [--agent <id>] [--active-hours HH:MM-HH:MM] [--quiet]";
+  const cronAddValueFlags = new Set(["--tz", "--prompt", "--agent", "--active-hours", "--config-root"]);
+  const positional: string[] = [];
+  const values = new Map<string, string>();
+  let quiet = false;
   const args = process.argv.slice(3);
-  const id = args[0]?.trim();
-  const schedule = args[1]?.trim();
-  const label = args.slice(2).join(" ").trim();
-  if (!id || !schedule || !label) {
-    return "Usage: cron-add <id> <schedule> <label...>";
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--quiet") {
+      quiet = true;
+    } else if (cronAddValueFlags.has(arg)) {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith("--")) {
+        return `cron-add option ${arg} needs a value\n${cronAddUsage}`;
+      }
+      values.set(arg, value);
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      return `Unknown cron-add option: ${arg}\n${cronAddUsage}`;
+    } else {
+      positional.push(arg);
+    }
   }
+  const id = positional[0]?.trim();
+  const schedule = positional[1]?.trim();
+  const label = positional.slice(2).join(" ").trim();
+  if (!id || !schedule || !label) {
+    return cronAddUsage;
+  }
+  // The owner identity comes from onboarding (applied as NEON_OWNER_ID at startup).
+  const ownerId = readOptionalEnv("NEON_OWNER_ID");
+  if (!ownerId) {
+    return [
+      `Cron store add ${id}: rejected`,
+      "No owner identity is linked yet; run neonika onboard first (or pass --config-root of an onboarded setup)."
+    ].join("\n");
+  }
+  const prompt = values.get("--prompt");
+  const agentId = values.get("--agent");
+  const activeHours = values.get("--active-hours");
   return runCronStoreMutation({
     id,
     mutation: "add",
     atMs: Date.now(),
     schedule,
-    label
+    label,
+    timeZone: values.get("--tz") ?? resolveNeonCronDefaultTimeZone(process.env),
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(agentId !== undefined ? { agentId } : {}),
+    ...(activeHours !== undefined ? { activeHours } : {}),
+    ...(quiet ? { quiet } : {}),
+    ownerId
   });
 }
 
@@ -9813,7 +9871,9 @@ async function runCronStoreStateMutation(mutation: TNeonCronJobMutation): Promis
 async function runCronStoreMutation(input: IResolveNeonCronMutationInput): Promise<string> {
   const projectRoot = process.cwd();
   const before = projectNeonCronStoreJobs(await readNeonCronStoreEvents(projectRoot));
-  const resolved = resolveNeonCronMutation(before, input);
+  // The daemon runs agents from the project roster, so an agent is checked against it too.
+  const agentProfiles = input.agentId !== undefined ? (await loadNeonAgentProfiles(projectRoot)).profiles : undefined;
+  const resolved = resolveNeonCronMutation(before, input, agentProfiles ? { agentProfiles } : {});
   if (!resolved.ok) {
     return [`Cron store ${input.mutation} ${input.id}: rejected`, resolved.reason, "", renderNeonCronStoreJobs(before)].join("\n");
   }

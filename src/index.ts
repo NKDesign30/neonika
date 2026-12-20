@@ -241,10 +241,18 @@ export {
 } from "./automation/cronCommandIngress.js";
 export {
   computeNeonNextRunAtMs,
+  computeNeonNextZonedCronSlot,
   describeNeonCronSchedule,
+  formatNeonZonedWindowKey,
   isNeonCronScheduleDue,
+  isNeonValidTimeZone,
   parseNeonCronSchedule,
+  resolveNeonZonedWallClock,
+  resolveNeonZonedWallClockMs,
   type INeonCronFields,
+  type INeonCronScheduleZone,
+  type INeonZonedCronSlot,
+  type INeonZonedWallClock,
   type TNeonCronSchedule
 } from "./automation/cronSchedule.js";
 export {
@@ -284,6 +292,8 @@ export {
   readNeonCronStoreEvents,
   renderNeonCronDeliveryPreview,
   renderNeonCronStoreJobs,
+  neonCronTimeZoneEnvKey,
+  resolveNeonCronDefaultTimeZone,
   resolveNeonCronMutation,
   resolveNeonCronStoreGate,
   resolveNeonCronStorePath,
@@ -292,6 +302,7 @@ export {
   type INeonCronStoreGate,
   type INeonCronStoreJob,
   type IResolveNeonCronMutationInput,
+  type IResolveNeonCronMutationOptions,
   type TNeonCronJobMutation,
   type TNeonCronMutationResolution,
   type TNeonCronStoreAppendState
@@ -320,6 +331,7 @@ export {
   seekNextActivePhaseDueMs
 } from "./automation/heartbeatSchedule.js";
 export {
+  isNeonWallMinuteWithinActiveHours,
   isWithinNeonHeartbeatActiveHours,
   parseNeonHeartbeatActiveHoursTime,
   type INeonHeartbeatActiveHours

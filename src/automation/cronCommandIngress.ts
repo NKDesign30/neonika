@@ -113,12 +113,16 @@ export async function processNeonCronCommand(
     }
   }
 
+  const env = options.env ?? process.env;
+  // A job belongs to the owner identity linked during onboarding, whoever typed the command.
+  const ownerId = command.mutation === "add" ? env["NEON_OWNER_ID"]?.trim() : undefined;
   const resolved = resolveNeonCronMutation(before, {
     id: command.id,
     mutation: command.mutation,
     atMs: (options.now?.() ?? new Date()).getTime(),
     ...(command.schedule ? { schedule: command.schedule } : {}),
     ...(command.label ? { label: command.label } : {}),
+    ...(ownerId ? { ownerId } : {}),
     deliveryTarget: {
       channel: "discord",
       accountId: message.accountId,
@@ -131,7 +135,7 @@ export async function processNeonCronCommand(
     return createRejectedCronCommandResult(command, before, resolved.reason);
   }
 
-  const gate = options.gate ?? resolveNeonCronStoreGate(options.env ?? process.env);
+  const gate = options.gate ?? resolveNeonCronStoreGate(env);
   const append = await appendNeonCronStoreEvent(projectRoot, gate, resolved.event);
   const after = projectNeonCronStoreJobs(await readNeonCronStoreEvents(projectRoot));
   if (append.state !== "appended") {
