@@ -47,6 +47,11 @@ export interface INeonCronJobHealthEntry {
 export interface INeonCronJobHealth {
   readonly version: 1;
   readonly jobs: Readonly<Record<string, INeonCronJobHealthEntry>>;
+  /**
+   * The file exists but cannot be read or parsed. Which jobs it paused is then
+   * unknown, so every store job counts as paused until it is fixed or removed.
+   */
+  readonly unreadable?: true;
 }
 
 export interface INeonCronJobAutoDisable {
@@ -61,18 +66,30 @@ export interface INeonCronJobOutcomeRecord {
 }
 
 const emptyHealth: INeonCronJobHealth = { version: 1, jobs: {} };
+const unreadableHealth: INeonCronJobHealth = { version: 1, jobs: {}, unreadable: true };
 const uncertainFailure = "the post was not confirmed and is not sent again";
 
 export function resolveNeonCronJobHealthPath(projectRoot: string): string {
   return join(resolve(projectRoot), "state", "automation", "cron-job-health.json");
 }
 
-/** Missing or unreadable state is no failure history: every job starts clean. */
+/**
+ * A missing file is no failure history: every job starts clean. A file that
+ * exists but does not read as health state fails closed (`unreadable`), since
+ * starting clean would resume the jobs it paused.
+ */
 export async function readNeonCronJobHealth(projectRoot: string): Promise<INeonCronJobHealth> {
+  let raw: string;
   try {
-    return normalizeHealth(JSON.parse(await readFile(resolveNeonCronJobHealthPath(projectRoot), "utf8")));
+    raw = await readFile(resolveNeonCronJobHealthPath(projectRoot), "utf8");
+  } catch (error) {
+    return isMissingFile(error) ? emptyHealth : unreadableHealth;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isHealthShape(parsed) ? normalizeHealth(parsed) : unreadableHealth;
   } catch {
-    return emptyHealth;
+    return unreadableHealth;
   }
 }
 
@@ -198,6 +215,18 @@ export async function notifyNeonCronJobAutoDisabled(options: {
     ...(options.runtime?.sender ? { sender: options.runtime.sender } : {}),
     ...(options.writeRun ? { writeRun: options.writeRun } : {})
   });
+}
+
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT";
+}
+
+function isHealthShape(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const jobs = (value as Record<string, unknown>)["jobs"];
+  return typeof jobs === "object" && jobs !== null && !Array.isArray(jobs);
 }
 
 function normalizeHealth(value: unknown): INeonCronJobHealth {

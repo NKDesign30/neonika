@@ -1,7 +1,9 @@
 import {
+  isNeonCronOneShotFinished,
   parseNeonCronSchedule,
   resolveNeonCronDueWindow
 } from "./cronSchedule.js";
+import { readNeonCronDaemonCursor, resolveNeonCronDaemonCursorPath } from "./cronDaemonRuntime.js";
 import {
   describeNeonCronJobAutoDisabled,
   readNeonCronJobHealth,
@@ -72,6 +74,37 @@ export async function createNeonCronStoreAutomationSnapshot(
   };
 }
 
+/** What decides whether a stored job still runs: failure streaks and pauses, and the window each job last ran for. */
+export interface INeonCronJobRunState {
+  readonly health: INeonCronJobHealth;
+  readonly lastRunAtByJobId: Readonly<Record<string, string>>;
+}
+
+export async function readNeonCronJobRunState(projectRoot: string): Promise<INeonCronJobRunState> {
+  const [health, cursor] = await Promise.all([
+    readNeonCronJobHealth(projectRoot),
+    readNeonCronDaemonCursor(resolveNeonCronDaemonCursorPath(projectRoot))
+  ]);
+  return { health, lastRunAtByJobId: cursor.emitted };
+}
+
+/** Paused by its failure streak, or by health state that cannot be read. */
+export function isNeonCronStoreJobPaused(job: INeonCronStoreJob, health: INeonCronJobHealth | undefined): boolean {
+  return health?.unreadable === true || selectNeonCronJobHealth(health, job)?.autoDisabledAt !== undefined;
+}
+
+/**
+ * A job that will still run: enabled, not paused, and not a one-shot whose
+ * window ran or passed. The owner limit and Doctor's active count use this.
+ */
+export function isNeonCronStoreJobActive(job: INeonCronStoreJob, state: INeonCronJobRunState, nowMs: number): boolean {
+  if (!job.enabled || isNeonCronStoreJobPaused(job, state.health)) {
+    return false;
+  }
+  const lastRunAtMs = Date.parse(state.lastRunAtByJobId[job.id] ?? "");
+  return !isNeonCronOneShotFinished(job.schedule, Number.isFinite(lastRunAtMs) ? lastRunAtMs : undefined, nowMs);
+}
+
 export function buildNeonCronStoreAutomationJobs(
   jobs: readonly INeonCronStoreJob[],
   options: {
@@ -103,10 +136,16 @@ function buildNeonCronStoreAutomationJob(
     ...(job.activeHours ? { activeHours: job.activeHours } : {})
   };
   const nowMs = options.generatedAt.getTime();
+  const health = selectNeonCronJobHealth(options.health, job);
+  const healthUnreadable = options.health?.unreadable === true;
+  const paused = isNeonCronStoreJobPaused(job, options.health);
+  const runnable = job.enabled && !paused;
   // After downtime a job runs once, for its latest missed window; windows older
-  // than 24 hours are skipped and the next one ahead becomes nextRunAt.
-  const window =
-    parsedSchedule.kind === "interval"
+  // than 24 hours are skipped and the next one ahead becomes nextRunAt. A job
+  // that does not run gets no window at all.
+  const window = !runnable
+    ? {}
+    : parsedSchedule.kind === "interval"
       ? resolveNeonCronDueWindow(job.schedule, hasLastRunAt ? lastRunAtMs : nowMs - parsedSchedule.intervalMs, nowMs)
       : anchoredOnCreation
         ? resolveNeonCronDueWindow(job.schedule, hasLastRunAt ? lastRunAtMs : job.createdAtMs, nowMs, zone)
@@ -116,10 +155,8 @@ function buildNeonCronStoreAutomationJob(
   const nextRunAtMs = window.dueAtMs ?? window.nextAtMs;
   const intervalMinutes =
     parsedSchedule.kind === "interval" ? Math.max(1, Math.round(parsedSchedule.intervalMs / 60_000)) : undefined;
-  const oneShotDone = parsedSchedule.kind === "at" && hasLastRunAt && nextRunAtMs === undefined;
-  const oneShotMissed = parsedSchedule.kind === "at" && !hasLastRunAt && nextRunAtMs === undefined;
-  const health = selectNeonCronJobHealth(options.health, job);
-  const paused = health?.autoDisabledAt !== undefined;
+  const oneShotDone = runnable && parsedSchedule.kind === "at" && hasLastRunAt && nextRunAtMs === undefined;
+  const oneShotMissed = runnable && parsedSchedule.kind === "at" && !hasLastRunAt && nextRunAtMs === undefined;
   const backoffUntil = !paused && health?.backoffUntil && Date.parse(health.backoffUntil) > nowMs
     ? health.backoffUntil
     : undefined;
@@ -137,7 +174,9 @@ function buildNeonCronStoreAutomationJob(
     ...(nextRunAtMs !== undefined ? { nextRunAt: new Date(nextRunAtMs).toISOString() } : {}),
     ...(backoffUntil ? { backoffUntil } : {}),
     source: "cron-store",
-    summary: health && paused
+    summary: healthUnreadable
+      ? "Paused: state/automation/cron-job-health.json is unreadable, so which jobs failed is unknown. Fix or remove the file to resume."
+      : health && paused
       ? describeNeonCronJobAutoDisabled(job, health)
       : oneShotDone
       ? "Operator-defined one-shot job; it ran for its time and is done."

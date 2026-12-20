@@ -154,12 +154,12 @@ export function resolveNeonCronStorePath(projectRoot: string): string {
   return join(resolve(projectRoot), "state", "cron", "cron-jobs.jsonl");
 }
 
-/** Zone for a job added without `timeZone`: `NEON_CRON_TIME_ZONE`, else UTC. */
 export interface IResolveNeonCronMutationOptions {
   /** Profiles an `agentId` must name; defaults to the built-in roster. Pass the loaded project roster. */
   readonly agentProfiles?: readonly INeonAgentProfile[];
 }
 
+/** Zone for a job added without `timeZone`: `NEON_CRON_TIME_ZONE`, else UTC. */
 export function resolveNeonCronDefaultTimeZone(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): string {

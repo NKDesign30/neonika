@@ -210,6 +210,7 @@ the constant originated upstream.
 | `src/harness/threadRun.ts` | `src/agents/tool-display-config.ts` | bounded tool-detail extraction keys |
 | `src/harness/redaction.ts` | `src/logging/redact-patterns.ts` | `VENDOR_TOKEN_REDACT_PATTERNS` vendor token shapes, narrowed |
 | `src/automation/cronSchedule.ts` | `src/cron/active-hours.ts` | active hours compared on the wall clock of the job's IANA zone |
+| `src/automation/heartbeatActiveHours.ts` | `src/infra/heartbeat-active-hours.ts` | active-hours window with midnight wrap and a `24:00` end |
 | `src/automation/cronJobHealth.ts` | `src/cron/service/jobs-scheduling.ts`, `src/cron/service/auto-disable.ts` | error backoff and auto-disable after repeated failures |
 | `src/automation/scheduledAgentExecution.ts`, `src/automation/cronRunExecutor.ts` | `src/auto-reply/tokens.ts`, `src/cron/default-proactive-job.ts` | exact whole-reply `NO_REPLY` token and the instruction for unattended turns |
 | `src/automation/scheduledTurnProposals.ts`, `src/gateway/scheduledTurnCards.ts` | `src/agents/tools/cron-tool.ts`, `docs/automation/cron-jobs/how-it-works.md` | an agent proposes a job and the owner confirms its sentence before it exists |

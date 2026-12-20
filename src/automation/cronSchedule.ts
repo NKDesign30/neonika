@@ -4,10 +4,9 @@
 /**
  * Cron schedule parsing + next-run computation (rebuild-native, pure).
  *
- * neonika stores a job's schedule as a single `schedule: string`. Until now
- * only `every-<N>m` (linear interval) and `manual-only` were understood. This
- * module adds a real 5-field cron-expression parser so `isCronJobDue` can route
- * cron-expr jobs through an actual next-match computation.
+ * neonika stores a job's schedule as a single `schedule: string`: `manual-only`,
+ * `every-<N>m|h|d`, a one-shot `at:` time or a 5-field cron expression. This
+ * module parses it and computes the next slot and the latest due window.
  *
  * Deliberately rebuild-native instead of pulling `croner` as a dependency
  * (consistent with the no-new-dep posture that blocks the media utilities):
@@ -22,8 +21,9 @@
  *   an offset is resolved in the job zone before it is stored (cronStore.ts).
  * Standard Vixie day-of-month vs day-of-week OR-semantics is honored.
  *
- * Pure: no I/O, no side effect, no gate. The real consumer is `isCronJobDue`
- * (neonAutomation.ts) -> evaluateNeonCronRunIntent -> cronTimerRuntime tick.
+ * Pure: no I/O, no side effect, no gate. The real consumer is
+ * `resolveNeonCronDueWindow` in cronStoreSnapshot.ts, whose `nextRunAt` the
+ * cron daemon tick reads through `isCronJobDue` (neonAutomation.ts).
  */
 
 import {
@@ -197,21 +197,90 @@ export function resolveNeonCronDueWindow(
     const next = latest + parsed.intervalMs;
     return latest >= floorMs ? { dueAtMs: latest, nextAtMs: next } : { nextAtMs: next };
   }
-  let slot = first >= floorMs ? first : computeNeonNextRunAtMs(schedule, floorMs - 1, zone);
-  if (slot === undefined || slot > nowMs) {
-    return slot === undefined ? {} : { nextAtMs: slot };
-  }
-  // Slots are at least a minute apart, so the walk across the catch-up window is bounded.
-  const maxSlots = Math.ceil(Math.max(0, maxCatchUpMs) / MINUTE_MS) + 1;
-  for (let step = 0; step < maxSlots; step += 1) {
-    const next = computeNeonNextRunAtMs(schedule, slot, zone);
-    if (next === undefined || next > nowMs) {
-      return next === undefined ? { dueAtMs: slot } : { dueAtMs: slot, nextAtMs: next };
-    }
-    slot = next;
-  }
+  // `first` is at or before now, so the latest slot at or before now lies after
+  // `afterMs`; only the catch-up bound can still rule it out.
+  const latest =
+    parsed.kind === "cron"
+      ? computeLatestCronSlotMs(parsed.fields, nowMs, floorMs, zone.timeZone ?? "UTC", zone.activeHours)
+      : first >= floorMs
+        ? first
+        : undefined;
   const next = computeNeonNextRunAtMs(schedule, nowMs, zone);
-  return next === undefined ? { dueAtMs: slot } : { dueAtMs: slot, nextAtMs: next };
+  return {
+    ...(latest !== undefined ? { dueAtMs: latest } : {}),
+    ...(next !== undefined ? { nextAtMs: next } : {})
+  };
+}
+
+/**
+ * Latest cron occurrence in [`notBeforeMs`, `atOrBeforeMs`] on the wall clock
+ * of `timeZone`, inside `activeHours` when given. The mirror of
+ * `computeNeonNextZonedCronSlot`: it walks wall days, hours and minutes
+ * backwards from `atOrBeforeMs`, so its cost depends on the distance to the
+ * answer, not on how many slots the catch-up window holds. Wall times resolve
+ * to their first instant, so the walk meets instants in descending order and
+ * the first one at or before `atOrBeforeMs` is the latest.
+ */
+function computeLatestCronSlotMs(
+  fields: INeonCronFields,
+  atOrBeforeMs: number,
+  notBeforeMs: number,
+  timeZone: string,
+  activeHours?: INeonHeartbeatActiveHours
+): number | undefined {
+  if (!isNeonValidTimeZone(timeZone) || notBeforeMs > atOrBeforeMs) {
+    return undefined;
+  }
+  const hours = [...fields.hour].sort((left, right) => right - left);
+  const minutes = [...fields.minute].sort((left, right) => right - left);
+  const start = resolveNeonZonedWallClock(atOrBeforeMs, timeZone);
+  const floor = resolveNeonZonedWallClock(notBeforeMs, timeZone);
+  const firstDay = Date.UTC(start.year, start.month - 1, start.day);
+  const lastDay = Date.UTC(floor.year, floor.month - 1, floor.day) - DAY_MS;
+
+  for (let dayMs = firstDay; dayMs >= lastDay; dayMs -= DAY_MS) {
+    const day = new Date(dayMs);
+    if (!fields.month.has(day.getUTCMonth() + 1) || !dayMatches(fields, day)) {
+      continue;
+    }
+    for (const hour of hours) {
+      // Later wall hours of the first day lie after `atOrBeforeMs`; the margin
+      // keeps a repeated autumn hour, whose first instant is earlier, in reach.
+      if (dayMs === firstDay && hour > start.hour + 3) {
+        continue;
+      }
+      for (const minute of minutes) {
+        if (activeHours && !isNeonWallMinuteWithinActiveHours(activeHours, hour * 60 + minute)) {
+          continue;
+        }
+        const wall = { year: day.getUTCFullYear(), month: day.getUTCMonth() + 1, day: day.getUTCDate(), hour, minute };
+        const atMs = resolveNeonZonedWallClockMs(wall, timeZone);
+        if (atMs === undefined || atMs > atOrBeforeMs) {
+          continue;
+        }
+        return atMs >= notBeforeMs ? atMs : undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * A one-shot that never runs again: its window ran (`lastRunAtMs` at or after
+ * its time) or its time lies beyond the catch-up bound. False for every other
+ * schedule kind.
+ */
+export function isNeonCronOneShotFinished(
+  schedule: string,
+  lastRunAtMs: number | undefined,
+  nowMs: number,
+  maxCatchUpMs: number = neonCronMaxCatchUpMs
+): boolean {
+  const parsed = parseNeonCronSchedule(schedule);
+  if (parsed.kind !== "at") {
+    return false;
+  }
+  return (lastRunAtMs !== undefined && lastRunAtMs >= parsed.atMs) || parsed.atMs < nowMs - Math.max(0, maxCatchUpMs);
 }
 
 /**

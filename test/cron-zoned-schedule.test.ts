@@ -2,6 +2,7 @@
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import { describe, it } from "node:test";
 
 import {
@@ -11,6 +12,7 @@ import {
   isNeonCronScheduleDue,
   isNeonValidTimeZone,
   parseNeonCronSchedule,
+  resolveNeonCronDueWindow,
   resolveNeonZonedWallClockMs
 } from "../src/index.js";
 
@@ -152,5 +154,61 @@ describe("Cron schedule kinds with a zone and one-shot times", () => {
 
     assert.equal(parsed.kind, "invalid");
     assert.match(parsed.kind === "invalid" ? parsed.reason : "", /offset/u);
+  });
+});
+
+describe("Latest due window after downtime", () => {
+  it("finds the latest missed window of a zoned every-minute job in well under 50 ms", () => {
+    const nowMs = Date.parse("2027-03-30T10:03:20.000Z");
+    const lastRunMs = nowMs - 30 * 3_600_000;
+    resolveNeonCronDueWindow("*/1 * * * *", lastRunMs, nowMs, { timeZone: berlin });
+
+    const started = performance.now();
+    const window = resolveNeonCronDueWindow("*/1 * * * *", lastRunMs, nowMs, { timeZone: berlin });
+    const elapsedMs = performance.now() - started;
+
+    assert.deepEqual(window, {
+      dueAtMs: Date.parse("2027-03-30T10:03:00.000Z"),
+      nextAtMs: Date.parse("2027-03-30T10:04:00.000Z")
+    });
+    assert.ok(elapsedMs < 50, `took ${elapsedMs.toFixed(1)} ms`);
+  });
+
+  it("takes the latest wall-clock slot across the spring change and skips slots older than 24 hours", () => {
+    // 07:30 Berlin: 06:30Z in winter, 05:30Z from Sunday 28 March 2027.
+    const lastRunMs = Date.parse("2027-03-25T06:30:00.000Z");
+    assert.deepEqual(
+      resolveNeonCronDueWindow("30 7 * * *", lastRunMs, Date.parse("2027-03-29T09:00:00.000Z"), { timeZone: berlin }),
+      { dueAtMs: Date.parse("2027-03-29T05:30:00.000Z"), nextAtMs: Date.parse("2027-03-30T05:30:00.000Z") }
+    );
+    assert.deepEqual(
+      resolveNeonCronDueWindow("30 7 * * *", lastRunMs, Date.parse("2027-03-29T05:00:00.000Z"), { timeZone: berlin }),
+      { dueAtMs: Date.parse("2027-03-28T05:30:00.000Z"), nextAtMs: Date.parse("2027-03-29T05:30:00.000Z") }
+    );
+    assert.deepEqual(
+      resolveNeonCronDueWindow("30 7 * * *", lastRunMs, Date.parse("2027-03-29T05:31:00.000Z"), { timeZone: berlin, activeHours: { start: "08:00", end: "09:00" } }),
+      {}
+    );
+    // 02:30 does not exist on 28 March; the 27 March slot is older than 24 hours.
+    assert.deepEqual(
+      resolveNeonCronDueWindow("30 2 * * *", lastRunMs, Date.parse("2027-03-28T08:00:00.000Z"), { timeZone: berlin }),
+      { nextAtMs: Date.parse("2027-03-29T00:30:00.000Z") }
+    );
+  });
+
+  it("honours active hours and keeps UTC for jobs without a zone", () => {
+    const nowMs = Date.parse("2027-06-02T20:10:00.000Z");
+    const lastRunMs = Date.parse("2027-06-01T07:00:00.000Z");
+    assert.deepEqual(
+      resolveNeonCronDueWindow("0 * * * *", lastRunMs, nowMs, { timeZone: berlin, activeHours: { start: "09:00", end: "17:00" } }),
+      { dueAtMs: Date.parse("2027-06-02T14:00:00.000Z"), nextAtMs: Date.parse("2027-06-03T07:00:00.000Z") }
+    );
+    assert.deepEqual(resolveNeonCronDueWindow("15 9 * * *", lastRunMs, nowMs), {
+      dueAtMs: Date.parse("2027-06-02T09:15:00.000Z"),
+      nextAtMs: Date.parse("2027-06-03T09:15:00.000Z")
+    });
+    const atMs = Date.parse("2027-06-02T18:00:00.000Z");
+    assert.deepEqual(resolveNeonCronDueWindow("at:2027-06-02T18:00:00.000Z", lastRunMs, nowMs), { dueAtMs: atMs });
+    assert.deepEqual(resolveNeonCronDueWindow("at:2027-06-02T18:00:00.000Z", atMs, nowMs), {});
   });
 });

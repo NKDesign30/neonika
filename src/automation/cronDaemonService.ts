@@ -208,7 +208,8 @@ export function createNeonCronDaemonService(
         });
         autoDisabledJobIds.push(disabled.job.id);
       }
-      if (recorded.changed) {
+      // An unreadable file stays as it is: overwriting it would resume the jobs it paused.
+      if (recorded.changed && !health.unreadable) {
         await writeNeonCronJobHealth(options.projectRoot, recorded.health);
       }
     }

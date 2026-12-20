@@ -1,13 +1,18 @@
 // Adapted from NK Design's Neon runtime for Neonika.
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
-import { readNeonCronJobHealth, selectNeonCronJobHealth } from "../automation/cronJobHealth.js";
+import { selectNeonCronJobHealth } from "../automation/cronJobHealth.js";
 import {
   projectNeonCronStoreJobs,
   readNeonCronStoreEvents,
   resolveNeonCronStoreGate,
   type INeonCronStoreJob
 } from "../automation/cronStore.js";
+import {
+  isNeonCronStoreJobActive,
+  isNeonCronStoreJobPaused,
+  readNeonCronJobRunState
+} from "../automation/cronStoreSnapshot.js";
 import {
   isNeonScheduledTurnProposalAwaitingOwner,
   openNeonScheduledTurnProposalStore,
@@ -18,9 +23,10 @@ import type { INeonDoctorCheck } from "./neonDoctor.js";
 /**
  * Scheduled turns as the owner sees them: cron-store jobs that will run
  * (active), proposals still waiting for the owner's click (proposed), jobs the
- * operator turned off or the failure streak paused (disabled), and jobs whose
- * latest turns failed (failing). Read-only and never fails: a failing job
- * warns, everything else passes.
+ * operator turned off, the failure streak paused or that finished as a
+ * one-shot (disabled), and jobs whose latest turns failed (failing).
+ * Read-only and never fails: a failing job or unreadable health state warns,
+ * everything else passes.
  */
 export async function buildNeonScheduledTurnsDoctorCheck(
   projectRoot: string,
@@ -42,22 +48,28 @@ export async function buildNeonScheduledTurnsDoctorCheck(
       details: [storeDetail]
     };
   }
-  const health = await readNeonCronJobHealth(projectRoot);
-  const autoPaused = jobs.filter((job) => selectNeonCronJobHealth(health, job)?.autoDisabledAt !== undefined);
-  const active = jobs.filter((job) => job.enabled && !autoPaused.includes(job));
+  const runState = await readNeonCronJobRunState(projectRoot);
+  const { health } = runState;
+  const autoPaused = jobs.filter((job) => job.enabled && isNeonCronStoreJobPaused(job, health));
+  const active = jobs.filter((job) => isNeonCronStoreJobActive(job, runState, options.nowMs));
+  const finished = jobs.filter((job) => job.enabled && !autoPaused.includes(job) && !active.includes(job));
   const failing = jobs.filter((job) => (selectNeonCronJobHealth(health, job)?.consecutiveFailures ?? 0) > 0);
   const proposed = proposals.filter((proposal) => isNeonScheduledTurnProposalAwaitingOwner(proposal, options.nowMs));
   const ids = (items: readonly { readonly id: string }[]): string => items.map((item) => item.id).join(",") || "none";
+  const counts = `${active.length} active, ${proposed.length} proposed, ${jobs.length - active.length} disabled, ${failing.length} failing.`;
 
   return {
     id: "scheduled-turns",
     label: "Scheduled Turns",
-    state: failing.length > 0 ? "warn" : "pass",
-    summary: `${active.length} active, ${proposed.length} proposed, ${jobs.length - active.length} disabled, ${failing.length} failing.`,
+    state: failing.length > 0 || health.unreadable ? "warn" : "pass",
+    summary: health.unreadable
+      ? `state/automation/cron-job-health.json is unreadable; every job stays paused until it is fixed or removed. ${counts}`
+      : counts,
     details: [
       `jobs=${jobs.length}`,
       `failing=${ids(failing)}`,
       `autoPaused=${ids(autoPaused)}`,
+      `finished=${ids(finished)}`,
       `proposed=${ids(proposed)}`,
       storeDetail
     ]

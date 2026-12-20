@@ -11,6 +11,7 @@ import {
   resolveNeonCronStoreGate,
   type INeonCronStoreJob
 } from "../automation/cronStore.js";
+import { isNeonCronStoreJobActive, readNeonCronJobRunState, type INeonCronJobRunState } from "../automation/cronStoreSnapshot.js";
 import type { INeonScheduledTurnMarker } from "../automation/scheduledTurnMarker.js";
 import { formatNeonScheduledTurnWhen } from "../automation/scheduledTurnDescribe.js";
 import {
@@ -139,9 +140,17 @@ export function isNeonScheduledTurnCardActionType(actionType: string): boolean {
   return actionType === actionTypes.activate || actionType === actionTypes.discard;
 }
 
-/** Enabled jobs one owner holds across every channel and agent. */
-export function countNeonScheduledTurnActiveJobs(jobs: readonly INeonCronStoreJob[], ownerId: string): number {
-  return jobs.filter((job) => job.ownerId === ownerId && job.enabled).length;
+/**
+ * Jobs one owner holds across every channel and agent that will still run:
+ * paused jobs and one-shots whose window ran or passed do not count.
+ */
+export function countNeonScheduledTurnActiveJobs(
+  jobs: readonly INeonCronStoreJob[],
+  ownerId: string,
+  runState: INeonCronJobRunState,
+  nowMs: number
+): number {
+  return jobs.filter((job) => job.ownerId === ownerId && isNeonCronStoreJobActive(job, runState, nowMs)).length;
 }
 
 export function createNeonScheduledTurnCardRuntime(
@@ -157,6 +166,9 @@ export function createNeonScheduledTurnCardRuntime(
     ({ state: "not-applicable", reason, note: notes[reason] });
   const readJobs = async (): Promise<readonly INeonCronStoreJob[]> =>
     projectNeonCronStoreJobs(await readNeonCronStoreEvents(options.projectRoot));
+  const ownerAtLimit = async (jobs: readonly INeonCronStoreJob[], nowMs: number): Promise<boolean> =>
+    countNeonScheduledTurnActiveJobs(jobs, options.owner.ownerId, await readNeonCronJobRunState(options.projectRoot), nowMs) >=
+    neonScheduledTurnMaxActivePerOwner;
 
   const deliverCard = async (
     input: INeonScheduledTurnCardPresentInput,
@@ -208,7 +220,7 @@ export function createNeonScheduledTurnCardRuntime(
     if (!resolveNeonCronStoreGate(options.env).enabled) {
       return "store-disabled";
     }
-    if (countNeonScheduledTurnActiveJobs(await readJobs(), options.owner.ownerId) >= neonScheduledTurnMaxActivePerOwner) {
+    if (await ownerAtLimit(await readJobs(), nowMs)) {
       return "owner-at-limit";
     }
     return proposals.save(proposal, {
@@ -310,7 +322,7 @@ export function createNeonScheduledTurnCardRuntime(
       return `Nicht aktiviert. ${notes["store-disabled"]}`;
     }
     const jobs = await readJobs();
-    if (countNeonScheduledTurnActiveJobs(jobs, options.owner.ownerId) >= neonScheduledTurnMaxActivePerOwner) {
+    if (await ownerAtLimit(jobs, nowMs)) {
       return `Nicht aktiviert. ${notes["owner-at-limit"]}`;
     }
     // Owner, channel and agent come from the claim (the run), schedule and prompt from the proposal.

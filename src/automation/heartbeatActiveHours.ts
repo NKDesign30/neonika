@@ -1,11 +1,11 @@
 /**
- * Heartbeat active-hours window (pure, UTC-only).
+ * Active-hours window (pure).
  *
- * UTC-only port of upstream `src/infra/heartbeat-active-hours.ts`. Upstream
- * resolves a configurable IANA timezone via `Intl`; Neonika hard-codes UTC
- * (consistent with the UTC-only cron schedule parser) so the check is fully
- * deterministic and never leaks the host timezone. `now` is always injected as
- * `nowMs` — no internal `Date.now()`, so tests are not wall-clock time-bombs.
+ * Port of upstream `src/infra/heartbeat-active-hours.ts`. The heartbeat check
+ * stays UTC-only so it is deterministic and never leaks the host timezone;
+ * zoned cron jobs resolve their own wall clock and pass the minute of the day
+ * to `isNeonWallMinuteWithinActiveHours`. `now` is always injected as `nowMs`
+ * — no internal `Date.now()`, so tests are not wall-clock time-bombs.
  *
  * Fail-open: invalid config or an unparseable `now` returns `true` (active), so
  * a config typo never silently blocks heartbeats. The runtime gate above this

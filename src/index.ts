@@ -295,6 +295,7 @@ export {
   computeNeonNextZonedCronSlot,
   describeNeonCronSchedule,
   formatNeonZonedWindowKey,
+  isNeonCronOneShotFinished,
   isNeonCronScheduleDue,
   isNeonValidTimeZone,
   neonCronMaxCatchUpMs,
@@ -418,7 +419,11 @@ export {
 export {
   buildNeonCronStoreAutomationJobs,
   createNeonCronStoreAutomationSnapshot,
-  type ICreateNeonCronStoreAutomationSnapshotOptions
+  isNeonCronStoreJobActive,
+  isNeonCronStoreJobPaused,
+  readNeonCronJobRunState,
+  type ICreateNeonCronStoreAutomationSnapshotOptions,
+  type INeonCronJobRunState
 } from "./automation/cronStoreSnapshot.js";
 export {
   createNeonCronDaemonService,

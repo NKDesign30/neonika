@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Cron: the daemon finds a job's latest missed window directly instead of
+  walking every slot of the last 24 h (a zoned every-minute job took seconds per
+  tick, per `/api/neon-cron` poll and per Doctor run) and skips disabled jobs.
+  One-shots that ran or passed and paused jobs no longer count as active
+  against the owner's limit of 10 or in Doctor. A `cron-job-health.json` that
+  cannot be read keeps every job paused and warns in Doctor instead of silently
+  resuming paused jobs; an unreadable cron store or proposal file no longer
+  fails `/api/neon-cron` and the Mission Control index, and `/api/neon-cron`
+  reports the cursor path relative to the project root.
 - Mission Control: `/api/neon-nodes/device-sessions` and
   `/api/neon-delivery/queue` now answer direct loopback peers only, like the
   approvals, devices and logs views, since a LAN client could read device
