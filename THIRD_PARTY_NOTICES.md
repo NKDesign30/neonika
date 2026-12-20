@@ -27,8 +27,8 @@ repository's MIT license.
 
 ## NK Design Neon Runtime
 
-The Memory, live-indexer and redaction hardening below was adapted from NK Design's
-first-party Neon runtime for Neonika. Copyright (c) NK Design; included with
+The Memory, live-indexer, redaction hardening and Doctor service audit below
+were adapted from NK Design's first-party Neon runtime for Neonika. Copyright (c) NK Design; included with
 owner permission under this repository's MIT license.
 
 | Neonika file | Adapted surface |
@@ -36,6 +36,10 @@ owner permission under this repository's MIT license.
 | `src/indexer/memoryIndexActivity.ts` | Redacted live-indexer activity snapshots |
 | `src/harness/redaction.ts` | Vendor token, PEM and linear redaction rules |
 | `src/indexer/summaryQualityCli.ts` | Callable summary-quality entry point |
+| `src/doctor/serviceAudit.ts` | Read-only service audit snapshot and Doctor row |
+| `src/doctor/serviceAuditRuntime.ts` | Crash-loop and restart-rate verdict rules |
+| `src/doctor/serviceAuditLaunchd.ts` | launchd job inspection |
+| `src/doctor/serviceAuditSystemd.ts` | systemd user-unit inspection |
 | `src/memory/memoryMaintenanceGate.ts` | Shared maintenance safety gate |
 | `src/memory/neonMemoryDbOpen.ts` | SQLite open policy |
 | `src/memory/neonMemoryEmbeddingBackfill.ts` | Gated embedding backfill |
@@ -46,6 +50,8 @@ owner permission under this repository's MIT license.
 | `test/neon-memory-embedding-backfill.test.ts` | Backfill coverage |
 | `test/redaction-linear-rules.test.ts` | Linear rule and backtracking coverage |
 | `test/redaction-vendor-tokens.test.ts` | Vendor token coverage |
+| `test/service-audit.test.ts` | Service audit coverage |
+| `test/fixtures/service-audit-fixtures.ts` | Neutral launchd and systemd fixtures |
 | `test/summary-quality-cli.test.ts` | Summary CLI coverage |
 
 ## Matt Pocock Skills
@@ -134,6 +140,8 @@ the constant originated upstream.
 | `src/gateway/discordUiColors.ts` | `extensions/discord/src/ui-colors.ts`, `extensions/discord/src/approval-handler.runtime.ts` | shared accent, severity and expiry presentation |
 | `src/harness/threadRun.ts` | `src/agents/tool-display-config.ts` | bounded tool-detail extraction keys |
 | `src/harness/redaction.ts` | `src/logging/redact-patterns.ts` | `VENDOR_TOKEN_REDACT_PATTERNS` vendor token shapes, narrowed |
+| `src/doctor/serviceAuditLaunchd.ts` | `src/daemon/launchctl-job.ts` | reading only the root fields of `launchctl print` |
+| `src/doctor/serviceAuditSystemd.ts` | `src/daemon/systemd-runtime.ts` | `systemctl show` property set for service runtime state |
 
 ### MIT License
 

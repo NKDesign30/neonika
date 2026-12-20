@@ -177,6 +177,7 @@ they start a real server, exercise a real path, and print what happened.
 node dist/src/cli.js gateway-api-smoke        # HTTP gateway, start to teardown
 node dist/src/cli.js mission-control-ui-smoke # dashboard renders
 node dist/src/cli.js doctor-smoke             # every health check
+node dist/src/cli.js service-audit            # crash loops of the installed services
 node dist/src/cli.js tui                      # read-only terminal dashboard
 ```
 
