@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -37,7 +40,7 @@ describe("redactText keeps ordinary content as it was", () => {
   });
 
   // The seeded corpus mixes credential keys, header fragments, quotes, escapes
-  // and line breaks into JSON documents. The dev base redactText breaks 2 690 of
+  // and line breaks into JSON documents. The previous redactText breaks 2 690 of
   // these 5 000 documents (measured on 2026-11-08); the bounded rules and the
   // header rule must not break more.
   it("breaks no more JSON documents than the base rules did (seeded fuzz)", () => {

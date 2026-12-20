@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -66,12 +69,12 @@ describe("vendor token redaction", () => {
 
   it("keeps ids, session keys, times and contact data that look token-like", () => {
     const unchanged = [
-      "neon:codex:chaty:discord:default:900000000000000001:900000000000000002:main:5000a1031c6e:write",
+      "neon:codex:agent:discord:default:900000000000000001:900000000000000002:main:0a1b2c3d4e5f:write",
       "Run sched-weekly-2026-11-09T07:30@Europe/Berlin finished at 07:31:12",
-      "user 900000000000000003 wrote at 12:30 about Bochum",
-      "Mail owner@example.com, Tel +1 555 0100 123, sales-nrw@example.com",
+      "user 900000000000000003 wrote at 12:30 about the venue",
+      "Mail owner@example.com, Tel +1 555 0100 123, sales@example.com",
       "file skills_list.md and task_summary_2026 stay readable",
-      "commit 9f5c985 on dev, request node-action-28454e5dda5126f4"
+      "commit 1a2b3c4 on main, request node-action-0f1e2d3c4b5a6978"
     ];
     for (const text of unchanged) {
       assert.equal(redactText(text), text);

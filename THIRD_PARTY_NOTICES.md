@@ -27,13 +27,14 @@ repository's MIT license.
 
 ## NK Design Neon Runtime
 
-The Memory and live-indexer hardening below was adapted from NK Design's
+The Memory, live-indexer and redaction hardening below was adapted from NK Design's
 first-party Neon runtime for Neonika. Copyright (c) NK Design; included with
 owner permission under this repository's MIT license.
 
 | Neonika file | Adapted surface |
 | --- | --- |
 | `src/indexer/memoryIndexActivity.ts` | Redacted live-indexer activity snapshots |
+| `src/harness/redaction.ts` | Vendor token, PEM and linear redaction rules |
 | `src/indexer/summaryQualityCli.ts` | Callable summary-quality entry point |
 | `src/memory/memoryMaintenanceGate.ts` | Shared maintenance safety gate |
 | `src/memory/neonMemoryDbOpen.ts` | SQLite open policy |
@@ -43,6 +44,8 @@ owner permission under this repository's MIT license.
 | `test/memory-maintenance-gate.test.ts` | Maintenance gate coverage |
 | `test/neon-memory-db-open.test.ts` | SQLite policy coverage |
 | `test/neon-memory-embedding-backfill.test.ts` | Backfill coverage |
+| `test/redaction-linear-rules.test.ts` | Linear rule and backtracking coverage |
+| `test/redaction-vendor-tokens.test.ts` | Vendor token coverage |
 | `test/summary-quality-cli.test.ts` | Summary CLI coverage |
 
 ## Matt Pocock Skills
