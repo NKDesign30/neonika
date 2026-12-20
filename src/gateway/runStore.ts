@@ -2,7 +2,7 @@ import { appendFile, chmod, lstat, mkdir, readFile, writeFile } from "node:fs/pr
 import { join, resolve } from "node:path";
 
 import { redactHarnessEvent, redactText } from "../harness/redaction.js";
-import { isNeonHarnessId } from "../harness/types.js";
+import { isNeonChannel, isNeonHarnessId } from "../harness/types.js";
 import type {
   INeonHarnessRuntimeMetadata,
   TCodexHarnessEvent,
@@ -667,17 +667,6 @@ function isGatewayDeliveryState(value: unknown): value is TNeonGatewayDeliverySt
 
 function isGatewayRunStatus(value: unknown): value is TNeonGatewayRunStatus {
   return value === "running" || value === "completed" || value === "failed" || value === "cancelled";
-}
-
-function isNeonChannel(value: unknown): value is TNeonChannel {
-  return (
-    value === "discord" ||
-    value === "telegram" ||
-    value === "whatsapp" ||
-    value === "webchat" ||
-    value === "cli" ||
-    value === "device"
-  );
 }
 
 function isHarnessRunMode(value: unknown): value is THarnessRunMode {

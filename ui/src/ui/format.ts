@@ -1,4 +1,9 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 // Display formatting helpers. Pure, no DOM, easy to unit test.
+
+import type { Locale } from "../i18n/index.js";
 
 export function fmtTokens(n: number): string {
   if (!Number.isFinite(n)) return "0";
@@ -56,6 +61,84 @@ export function setNowProvider(fn: () => string): void {
 }
 export function referenceNow(): string {
   return nowProvider();
+}
+
+// Locale-aware formatting for operator views. Times are shown in the viewer's
+// time zone, like every other timestamp in Mission Control.
+const LOCALE_TAGS: Readonly<Record<Locale, string>> = { en: "en-GB", de: "de-DE", sl: "sl-SI" };
+
+export function fmtNumber(n: number, locale: Locale): string {
+  if (!Number.isFinite(n)) return "0";
+  return Math.round(n).toLocaleString(LOCALE_TAGS[locale]);
+}
+
+// "Fr., 13.11., 18:48": weekday, date and minute.
+export function fmtDateTime(iso: string | undefined, locale: Locale): string {
+  const date = parseDate(iso);
+  if (!date) return "—";
+  return new Intl.DateTimeFormat(LOCALE_TAGS[locale], {
+    weekday: "short",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
+// "Mi., 03.06., 09:00 MESZ": the wall clock of a given IANA zone, for schedules
+// that run in their own zone. "—" for a zone the browser does not know.
+export function fmtZonedDateTime(iso: string | undefined, locale: Locale, timeZone: string): string {
+  const date = parseDate(iso);
+  if (!date) return "—";
+  try {
+    return new Intl.DateTimeFormat(LOCALE_TAGS[locale], {
+      weekday: "short",
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZone,
+      timeZoneName: "short",
+    }).format(date);
+  } catch {
+    return "—";
+  }
+}
+
+// "18:48:09", for log lines.
+export function fmtClock(iso: string | undefined, locale: Locale): string {
+  const date = parseDate(iso);
+  if (!date) return "—";
+  return new Intl.DateTimeFormat(LOCALE_TAGS[locale], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
+// "vor 4 Min." / "in 2 Std.": past and future, in the viewer's language.
+export function fmtRelative(iso: string | undefined, locale: Locale, nowMs: number = Date.parse(referenceNow())): string {
+  const date = parseDate(iso);
+  if (!date) return "—";
+  const diffSec = Math.round((date.getTime() - nowMs) / 1000);
+  const abs = Math.abs(diffSec);
+  const format = new Intl.RelativeTimeFormat(LOCALE_TAGS[locale], { numeric: "auto", style: "short" });
+  if (abs < 45) return format.format(0, "second");
+  if (abs < 3600) return format.format(Math.round(diffSec / 60), "minute");
+  if (abs < 86_400) return format.format(Math.round(diffSec / 3600), "hour");
+  const days = diffSec / 86_400;
+  if (Math.abs(days) < 30) return format.format(Math.round(days), "day");
+  if (Math.abs(days) < 365) return format.format(Math.round(days / 30), "month");
+  return format.format(Math.round(days / 365), "year");
+}
+
+function parseDate(iso: string | undefined): Date | undefined {
+  if (!iso) return undefined;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
 export function shortTime(iso: string | undefined): string {

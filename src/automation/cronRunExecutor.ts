@@ -1,4 +1,9 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { writeNeonGatewayRunLatest } from "../gateway/runStore.js";
+import { redactText } from "../harness/redaction.js";
+import { truncateUtf16Safe } from "../text/utf16Safe.js";
 import type { INeonGatewayShadowRun } from "../gateway/types.js";
 import {
   appendNeonWorkspaceNote,
@@ -9,7 +14,9 @@ import type { INeonCronDaemonTickResult } from "./cronDaemonRuntime.js";
 import type { INeonCronStoreJob } from "./cronStore.js";
 import {
   executeNeonScheduledAgentRun,
-  type INeonScheduledAgentRuntime
+  neonScheduledNoReplyToken,
+  type INeonScheduledAgentRuntime,
+  type TNeonScheduledAgentExecutionState
 } from "./scheduledAgentExecution.js";
 
 type TNeonCronShadowRunKind = "current" | "catch-up";
@@ -20,6 +27,16 @@ export interface INeonCronShadowRunEmission {
   readonly kind: TNeonCronShadowRunKind;
 }
 
+/** What one emitted window ended as; `shadow` when no agent ran. */
+export interface INeonCronRunOutcome {
+  readonly jobId: string;
+  readonly windowKey: string;
+  readonly runId: string;
+  readonly state: TNeonScheduledAgentExecutionState | "shadow";
+  /** Redacted reason of a failed turn. */
+  readonly failure?: string;
+}
+
 export interface INeonCronExecutionResult {
   readonly createdRunIds: readonly string[];
   readonly createdRunCount: number;
@@ -28,6 +45,11 @@ export interface INeonCronExecutionResult {
   readonly failedRunCount: number;
   readonly retryCount: number;
   readonly deliveredRunCount: number;
+  /** Turns that answered NO_REPLY and posted nothing. */
+  readonly silentRunCount: number;
+  /** Posts that may have gone out unconfirmed; never sent again. */
+  readonly uncertainRunCount: number;
+  readonly outcomes: readonly INeonCronRunOutcome[];
   readonly safety: {
     readonly outboundSent: boolean;
     readonly sentDiscord: boolean;
@@ -52,7 +74,9 @@ export interface IExecuteNeonCronRunIntentsOptions {
 
 const cronRunChannel = "cli" as const;
 const cronRunChannelId = "cron-daemon";
-const defaultCronAgentId = "chaty";
+/** Agent of a cron turn when neither the job nor the daemon names one. */
+export const neonCronDefaultAgentId = "chaty";
+const failureMaxLength = 200;
 
 export function buildNeonCronShadowRun(params: {
   readonly projectRoot: string;
@@ -60,7 +84,7 @@ export function buildNeonCronShadowRun(params: {
   readonly agentId?: string;
   readonly emission: INeonCronShadowRunEmission;
 }): INeonGatewayShadowRun {
-  const agentId = params.agentId ?? defaultCronAgentId;
+  const agentId = params.agentId ?? neonCronDefaultAgentId;
   const safeJobId = sanitizeCronRunIdPart(params.emission.jobId);
   const safeWindow = sanitizeCronRunIdPart(params.emission.windowKey);
   const runId = `cron-${safeJobId}-${safeWindow}-${params.emission.kind}`;
@@ -110,14 +134,18 @@ export async function executeNeonCronRunIntents(
   let failedRunCount = 0;
   let retryCount = 0;
   let deliveredRunCount = 0;
+  let silentRunCount = 0;
+  let uncertainRunCount = 0;
+  const outcomes: INeonCronRunOutcome[] = [];
   const emissions = buildCronShadowRunEmissions(options.tick);
 
   for (const emission of emissions) {
     const job = options.jobs?.find((candidate) => candidate.id === emission.jobId);
+    const agentId = job?.agentId ?? options.agentId;
     const shadowRun = buildNeonCronShadowRun({
       projectRoot: options.projectRoot,
       tickAt: options.tick.tickAt,
-      ...(options.agentId ? { agentId: options.agentId } : {}),
+      ...(agentId ? { agentId } : {}),
       emission
     });
     const scheduled = options.agentRuntime?.gate.enabled
@@ -145,8 +173,18 @@ export async function executeNeonCronRunIntents(
       failedRunCount += scheduled.state === "failed" ? 1 : 0;
       retryCount += scheduled.retryCount;
       deliveredRunCount += scheduled.outboundSent ? 1 : 0;
+      silentRunCount += scheduled.state === "silent" ? 1 : 0;
+      uncertainRunCount += scheduled.state === "uncertain" ? 1 : 0;
     }
     createdRunIds.push(run.runId);
+    const failure = scheduled?.state === "failed" ? describeCronRunFailure(run) : undefined;
+    outcomes.push({
+      jobId: emission.jobId,
+      windowKey: emission.windowKey,
+      runId: run.runId,
+      state: scheduled?.state ?? "shadow",
+      ...(failure ? { failure } : {})
+    });
 
     const noteResult = await appendNeonWorkspaceNote({
       projectRoot: options.projectRoot,
@@ -179,6 +217,9 @@ export async function executeNeonCronRunIntents(
     failedRunCount,
     retryCount,
     deliveredRunCount,
+    silentRunCount,
+    uncertainRunCount,
+    outcomes,
     safety: {
       outboundSent,
       sentDiscord: outboundSent,
@@ -208,8 +249,15 @@ function buildCronAgentPrompt(
     `Execute scheduled cron job "${label}" (${emission.jobId}).`,
     `Window: ${emission.windowKey}.`,
     `Emission: ${emission.kind}.`,
-    "Perform the configured work in read-only mode and report the result concisely."
+    `This is a scheduled run; nobody is waiting for a direct reply. If there is nothing new to report, reply with exactly ${neonScheduledNoReplyToken}.`,
+    job?.prompt ?? "Perform the configured work in read-only mode and report the result concisely."
   ].join("\n");
+}
+
+function describeCronRunFailure(run: INeonGatewayShadowRun): string {
+  const failed = [...run.events].reverse().find((event) => event.kind === "failed");
+  const message = failed?.kind === "failed" ? failed.message : "the turn failed";
+  return truncateUtf16Safe(redactText(message).replace(/\s+/gu, " ").trim(), failureMaxLength);
 }
 
 function buildCronShadowRunEmissions(tick: INeonCronDaemonTickResult): readonly INeonCronShadowRunEmission[] {
@@ -235,7 +283,8 @@ function buildCronShadowRunEmissions(tick: INeonCronDaemonTickResult): readonly 
   return emissions;
 }
 
-function sanitizeCronRunIdPart(value: string): string {
+/** A job id or window key as a run-id part: lowercase, `[a-z0-9._-]` only. */
+export function sanitizeCronRunIdPart(value: string): string {
   const normalized = value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
   return normalized.length > 0 ? normalized : "unknown";
 }

@@ -3,13 +3,21 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, platform, tmpdir, userInfo } from "node:os";
 import { createServer as createNetServer } from "node:net";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { DatabaseSync } from "node:sqlite";
 import { text as readStreamText } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
 import { runNeonSummaryQualityCheck } from "./indexer/summaryQualityCli.js";
+import { isNeonChatMessageVisibleAsContext } from "./automation/scheduledAgentExecution.js";
+import { runNeonCronProposeCommand } from "./automation/scheduledTurnProposals.js";
+import {
+  createNeonScheduledTurnCardRuntime,
+  isNeonScheduledTurnCardActionType,
+  type INeonScheduledTurnCardRuntime
+} from "./gateway/scheduledTurnCards.js";
+import { runNeonScheduledTurnCardsSmoke } from "./gateway/scheduledTurnCardsSmoke.js";
 
 import { ThreadAutoArchiveDuration, type ChatInputCommandInteraction, type Message } from "discord.js";
 import WebSocket, { type RawData as WsRawData } from "ws";
@@ -44,6 +52,7 @@ import {
   renderNeonCronDeliveryPreview,
   renderNeonCronStoreJobs,
   processNeonCronCommand,
+  resolveNeonCronDefaultTimeZone,
   resolveNeonCronMutation,
   resolveNeonCronStoreGate,
   type IResolveNeonCronMutationInput,
@@ -135,6 +144,10 @@ import {
   renderNeonNodeFileWriteReport,
   createNeonCutoverGateSnapshot,
   createNeonDoctorSnapshot,
+  createNeonServiceAuditSnapshot,
+  renderNeonServiceAuditReport,
+  resolveNeonServiceAuditTargets,
+  type INeonServiceAuditTargets,
   createNeonActivitySnapshot,
   createNeonAgentsSnapshot,
   createNeonChatSnapshot,
@@ -163,6 +176,11 @@ import {
   renderNeonTypingStartGuardReport,
   resolveNeonDeliveryDrainGate,
   createNeonInFlightRunRegistry,
+  resolveNeonRunStallWatchdogConfig,
+  withNeonRunStallWatchdog,
+  evaluateNeonRunStallWatchdogSmoke,
+  renderNeonRunStallWatchdogSmokeReport,
+  runNeonRunStallWatchdogSmoke,
   createNeonSessionActorQueue,
   createNeonDiscordRunControl,
   createNeonDiscordProgressCardRuntime,
@@ -419,6 +437,9 @@ import {
   renderNeonSlashCompletions,
   computeNeonNextRunAtMs,
   describeNeonCronSchedule,
+  formatNeonZonedWindowKey,
+  isNeonValidTimeZone,
+  resolveNeonZonedWallClock,
   renderNeonSessionsReport,
   loadNeonAgentProfiles,
   resolveNeonAgentAttachment,
@@ -586,7 +607,12 @@ import {
   renderNeonAutomationReport,
   renderCutoverPlan,
   renderNeonSdkManifest,
-  renderProductManifest
+  renderProductManifest,
+  describeNeonGatewayAllowedHostProblem,
+  neonSetupConfigRootEnvKey,
+  createNeonSlackTapHarness,
+  resolveNeonSlackTapConfig,
+  runNeonSlackTap
 } from "./index.js";
 import { createNeonPeekabooAppServerRequestHandler } from "./tools/peekabooDynamicTool.js";
 import {
@@ -721,8 +747,18 @@ const commands: Record<string, ICommand> = {
   },
   "cron-add": {
     description:
-      "Add a persisted operator cron job: cron-add <id> <schedule> <label...>. Requires NEON_CRON_STORE_ENABLED=ready.",
+      "Add a persisted operator cron job owned by the onboarding identity: cron-add <id> <schedule|at:YYYY-MM-DDTHH:MM> <label...> [--tz <IANA zone>] [--prompt <text>] [--agent <id>] [--active-hours HH:MM-HH:MM] [--quiet]. The zone defaults to NEON_CRON_TIME_ZONE, else UTC. Requires NEON_CRON_STORE_ENABLED=ready.",
     run: runCronAdd
+  },
+  "cron-propose": {
+    description:
+      "The agent's entry point: record an inert scheduled-turn proposal (--cron \"<5-field expr>\" | --at YYYY-MM-DDTHH:MM) --prompt \"<text>\" [--text \"<short name>\"] [--tz <IANA zone>] [--active-hours HH:MM-HH:MM] [--quiet]. Runs at least 30 minutes apart; nothing runs until the owner clicks Aktivieren on the Discord card.",
+    run: runCronPropose
+  },
+  "scheduled-turn-cards-smoke": {
+    description:
+      "Local smoke: two owner messages through the Discord tap with a fake agent that runs cron-propose; a stranger's click is refused, the owner activates one card and dismisses the other, the cron daemon runs the job once in its window. Fake clock, nothing sent.",
+    run: runNeonScheduledTurnCardsSmoke
   },
   "cron-edit": {
     description:
@@ -926,6 +962,11 @@ const commands: Record<string, ICommand> = {
     description: "Connect a Discord bot as a shadow-only tap without sending replies.",
     run: runDiscordShadowTap
   },
+  "slack-tap": {
+    description:
+      "Connect a Slack app over Socket Mode as a shadow tap. Replies only with NEON_SLACK_TAP_REPLY and an armed canary for the channel.",
+    run: runSlackTap
+  },
   "discord-ingress-codex-live-smoke": {
     description:
       "Opt-in live smoke: send one private Discord canary message, ingest it through the real tap, and run the Codex harness. Requires NEON_DISCORD_INGRESS_CODEX_LIVE_SMOKE=ready.",
@@ -1010,6 +1051,11 @@ const commands: Record<string, ICommand> = {
   "run-lifecycle-smoke": {
     description: "Drive the gated in-flight run lifecycle (start/stop/end) without mutating the run store.",
     run: runRunLifecycleSmoke
+  },
+  "run-stall-watchdog-smoke": {
+    description:
+      "Drive one Discord message through the tap against a hanging fake harness: card warning, stall abort, exactly one recovery turn, one reply; then a hung recovery ending failed. Fake clock, nothing sent.",
+    run: runRunStallWatchdogSmoke
   },
   "run-lifecycle-harness-smoke": {
     description:
@@ -1436,7 +1482,7 @@ const commands: Record<string, ICommand> = {
   },
   "cron-next-run": {
     description:
-      "Compute the next 3 UTC run times for a cron schedule: cron-next-run \"<expr>\" [--now <ISO>]. Supports 5-field cron, every-<N>m|h|d, manual-only. Pure, no timer armed.",
+      "Compute the next 3 run times for a cron schedule: cron-next-run \"<expr>\" [--now <ISO>] [--tz <IANA zone>]. Supports 5-field cron, every-<N>m|h|d, at:<ISO>, manual-only. Pure, no timer armed.",
     run: runCronNextRunSmoke
   },
   tools: {
@@ -1663,6 +1709,11 @@ const commands: Record<string, ICommand> = {
     description: "Run Neonika Doctor against local Gateway state.",
     run: runDoctorSmoke
   },
+  "service-audit": {
+    description:
+      "Read-only audit of the services Neonika installs (runtime LaunchAgent on macOS, plus the node runner LaunchAgent when it starts this install; the runtime unit in the systemd user manager on Linux): crash loops, non-executable programs, failed runs. Never restarts or edits a service. --json prints the snapshot; --config-root picks the runtime-service manifest.",
+    run: runServiceAudit
+  },
   "doctor-fix-smoke": {
     description:
       "Exercise the gated doctor --fix permission tightening against an isolated temp file. Default-off: blocked unless NEON_DOCTOR_FIX_ENABLED; when armed, chmod 0644 -> 0600 (content untouched) and roll back to the captured mode.",
@@ -1781,6 +1832,11 @@ if (cliArgs.includes("-h") || cliArgs.includes("--help")) {
 }
 
 async function loadNeonSetupEnvironment(configRoot?: string): Promise<void> {
+  // A --config-root flag is the config root of everything this process reads,
+  // such as the gateway's log view under runtime-service-run; a set env wins.
+  if (configRoot?.trim() && !process.env[neonSetupConfigRootEnvKey]?.trim()) {
+    process.env[neonSetupConfigRootEnvKey] = resolve(configRoot.trim());
+  }
   const config = await readNeonSetupConfig(configRoot);
   if (config === undefined) {
     return;
@@ -1995,6 +2051,36 @@ function getDiscordTapClientPool(): CodexAppServerClientPool {
   });
 
   return discordTapClientPool;
+}
+
+async function runRunStallWatchdogSmoke(): Promise<string> {
+  const sections: string[] = [];
+  const failures: string[] = [];
+  for (const recoveryHangs of [false, true]) {
+    const report = await runNeonRunStallWatchdogSmoke({ recoveryHangs });
+    sections.push(renderNeonRunStallWatchdogSmokeReport(report, recoveryHangs));
+    failures.push(...evaluateNeonRunStallWatchdogSmoke(report, recoveryHangs));
+  }
+  if (failures.length > 0) {
+    throw new Error(`Run stall watchdog smoke failed: ${failures.join("; ")}`);
+  }
+  return [...sections, "", "Verdict: pass"].join("\n\n");
+}
+
+// Discord tap harnesses share one app-server per start options, so a fresh
+// lease reaches the process that owns the tracked turn.
+async function interruptDiscordTapCodexTurn(
+  record: Pick<INeonInFlightRunRecord, "threadId" | "turnId">
+): Promise<void> {
+  const lease = await getDiscordTapClientPool().acquire(await createLocalAppServerStartOptions());
+  try {
+    await interruptCodexTurn(lease.client, {
+      threadId: record.threadId,
+      turnId: record.turnId
+    });
+  } finally {
+    await lease.release();
+  }
 }
 
 function renderHelp(): string {
@@ -5207,6 +5293,42 @@ async function runDeliveryDispatchSmoke(): Promise<string> {
   }
 }
 
+/**
+ * Slack counterpart of the Discord tap: same harness and memory, reached over
+ * Socket Mode. Tokens come from the environment only; the per-event logic and
+ * the socket wiring live in gateway/slackTap.ts.
+ */
+async function runSlackTap(): Promise<undefined> {
+  const config = resolveNeonSlackTapConfig(process.env);
+  const inFlightRuns = createNeonInFlightRunRegistry({ gate: resolveNeonInFlightRunGate() });
+  const harness = createNeonSlackTapHarness({
+    harnessMode: config.harnessMode,
+    createDryHarness: createDryRunHarness,
+    createCodexHarness: () => createDiscordCodexTapHarness(inFlightRuns),
+    watchdog: {
+      config: resolveNeonRunStallWatchdogConfig(process.env),
+      inFlightRuns,
+      interruptRun: interruptDiscordTapCodexTurn
+    }
+  });
+  const roster = await loadNeonAgentProfiles(process.cwd());
+  const stop = new AbortController();
+  process.once("SIGTERM", () => stop.abort());
+  process.once("SIGINT", () => stop.abort());
+
+  await runNeonSlackTap({
+    config,
+    projectRoot: process.cwd(),
+    env: process.env,
+    harness,
+    resolveMemory: createDiscordMemoryResolver(roster.profiles),
+    agentProfiles: roster.profiles,
+    signal: stop.signal,
+    log: (line) => console.log(line)
+  });
+  return undefined;
+}
+
 async function runDiscordShadowTap(): Promise<undefined> {
   const configRoot = readFlagValue(process.argv.slice(3), "--config-root");
   const setupConfig = await readNeonSetupConfig(configRoot);
@@ -5258,20 +5380,11 @@ async function runDiscordShadowTap(): Promise<undefined> {
   const runControl = createNeonDiscordRunControl({
     inFlightRuns,
     sessionQueue,
-    interruptRun: async (record) => {
-      const startOptions = await createLocalAppServerStartOptions();
-      const lease = await getDiscordTapClientPool().acquire(startOptions);
-      try {
-        await interruptCodexTurn(lease.client, {
-          threadId: record.threadId,
-          turnId: record.turnId
-        });
-      } finally {
-        await lease.release();
-      }
-    }
+    interruptRun: interruptDiscordTapCodexTurn
   });
-  const harness = await createDiscordTapHarness(harnessMode, lifecycleGate, inFlightRuns);
+  const harness = harnessMode === "codex"
+    ? createDiscordTapWatchedHarness(inFlightRuns)
+    : await createDiscordTapHarness(harnessMode, lifecycleGate, inFlightRuns);
   const harnessRegistry = await createDiscordTapHarnessRegistry(harness, lifecycleGate, inFlightRuns);
   const writeLiveRun = harnessMode === "codex" && lifecycleGate.enabled ? writeNeonGatewayRunLatest : undefined;
   // Read the roster once for the life of the tap. Re-reading per message would
@@ -5364,6 +5477,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
   let recoveryRuntime: INeonDiscordRecoveryRuntime | undefined;
   let agentButtonsRuntime: INeonDiscordAgentButtonsRuntime | undefined;
   let planApprovalRuntime: INeonDiscordPlanApprovalRuntime | undefined;
+  let scheduleCardsRuntime: INeonScheduledTurnCardRuntime | undefined;
   const presentPlanApprovalFromReply = async (
     run: INeonGatewayShadowRun,
     reply: Awaited<ReturnType<typeof deliverNeonCanaryReplyForRun>>
@@ -5429,6 +5543,14 @@ async function runDiscordShadowTap(): Promise<undefined> {
           return await planApprovalRuntime.handleAction(context);
         };
       }
+      if (isNeonScheduledTurnCardActionType(actionType)) {
+        return async (context) => {
+          if (!scheduleCardsRuntime) {
+            throw new Error("Scheduled turn cards are unavailable");
+          }
+          return await scheduleCardsRuntime.handleAction(context);
+        };
+      }
       return undefined;
     }
   });
@@ -5456,7 +5578,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
     const agent = resolveNeonAgentAttachment(message.agentId, tapRoster.profiles);
     if (capacityGate && (agent?.runtime ?? "codex") === "codex") {
       const decision = resolveNeonDiscordCapacityDecision(message);
-      return createDiscordCodexTapHarness(
+      return createDiscordTapWatchedHarness(
         inFlightRuns,
         neonDiscordCapacityRuntimes[decision.tier],
         decision.tier !== "sol"
@@ -5550,6 +5672,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
             replyMode: readDiscordCanaryReplyModeEnv(),
             projectRoot: process.cwd(),
             ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+            ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
             ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
           });
           await presentPlanApprovalFromReply(ingress.result.run, reply);
@@ -5620,6 +5743,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
           replyMode: readDiscordCanaryReplyModeEnv(),
           projectRoot: process.cwd(),
           ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+          ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
           ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
         });
         if (reply.state === "transport-error") {
@@ -5627,6 +5751,30 @@ async function runDiscordShadowTap(): Promise<undefined> {
         }
         await presentPlanApprovalFromReply(revisionIngress.result.run, reply);
         return { runId: revisionIngress.result.run.runId };
+      }
+    });
+  }
+  // Owner cards for agent-proposed schedules: only with armed outbound and an
+  // owner linked to this Discord account during onboarding.
+  if (canaryReplyTransport && canaryReplySender && setupConfig && discordOwnerLink) {
+    scheduleCardsRuntime = createNeonScheduledTurnCardRuntime({
+      projectRoot: process.cwd(),
+      registry: componentActionRegistry,
+      env: process.env,
+      allowedChannelIds,
+      owner: { ownerId: setupConfig.identity.ownerId, discordUserId: discordOwnerLink.peerId },
+      agentProfiles: tapRoster.profiles,
+      schedulerArmed: cronDaemonEnabled && cronDaemonGate.enabled && scheduledAgentRuntime !== undefined,
+      onError: (error) => {
+        console.error(`scheduled-turn-card error ${redactText(error.message).slice(0, 200)}`);
+      },
+      transport: {
+        postComponents: async (target, content, rows) => {
+          if (!canaryReplyAllowlist.channels.has(target.channelId)) {
+            throw new Error("Scheduled turn card target is outside the Canary allowlist");
+          }
+          return await canaryReplyTransport.postComponents(target, content, rows);
+        }
       }
     });
   }
@@ -5691,7 +5839,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
         if (createNeonDiscordCapacityFingerprint(envelope) !== input.fingerprint) {
           throw new Error("Original Discord message changed after the capacity prompt");
         }
-        const selectedHarness = createDiscordCodexTapHarness(inFlightRuns, input.runtime, false);
+        const selectedHarness = createDiscordTapWatchedHarness(inFlightRuns, input.runtime, false);
         const deliveryTarget = {
           channel: "discord" as const,
           accountId: envelope.accountId,
@@ -5748,6 +5896,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
           replyMode: readDiscordCanaryReplyModeEnv(),
           projectRoot: process.cwd(),
           ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+          ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
           ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
         });
         if (reply.state === "transport-error") {
@@ -5832,6 +5981,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
           replyMode: readDiscordCanaryReplyModeEnv(),
           projectRoot: process.cwd(),
           ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+          ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
           ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
         });
         if (reply.state === "transport-error") {
@@ -5892,6 +6042,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
         replyMode: readDiscordCanaryReplyModeEnv(),
         projectRoot: process.cwd(),
         ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+        ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
         ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
       });
       if (reply.state === "transport-error" || reply.state === "skipped") {
@@ -5981,6 +6132,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
     ...(agentButtonsRuntime ? { agentButtons: agentButtonsRuntime } : {}),
     ...(planApprovalRuntime ? { planApproval: planApprovalRuntime } : {}),
     ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+    ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
     ...(threadWorkspaces ? { threadWorkspaces } : {}),
     policy: tapPolicy,
     resolveMemory,
@@ -6111,6 +6263,9 @@ async function runDiscordShadowTap(): Promise<undefined> {
         gate: cronDaemonGate,
         agentId: process.env["NEON_DISCORD_AGENT_ID"] ?? "chaty",
         ...(scheduledAgentRuntime ? { agentRuntime: scheduledAgentRuntime } : {}),
+        // Jobs from cron-add have no channel of their own; their pause notice
+        // goes to the single Canary channel the heartbeat posts to as well.
+        ...(scheduledHeartbeatDeliveryTarget ? { ownerNoticeTarget: scheduledHeartbeatDeliveryTarget } : {}),
         unrefTimer: false
       })
     : undefined;
@@ -6155,6 +6310,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
         `Recovery cards: ${recoveryRuntime ? "enabled" : "off"}`,
         `Plan approvals: enabled (disabled channels=${planApprovalDisabledChannelIds.length})`,
         `PDF review: ${pdfReviewRuntime ? "enabled" : "off"}`,
+        `Schedule cards: ${scheduleCardsRuntime ? "enabled (owner-only)" : "off"}`,
         `Thread workspaces: ${
           threadWorkspaces ? `enabled (disabled channels=${threadWorkspaceDisabledChannelIds.length})` : "off"
         }`,
@@ -6895,9 +7051,11 @@ function createDiscordMemoryQuery(
 async function resolveDiscordGatewayContext(
   message: INeonGatewayInboundMessage
 ): Promise<INeonGatewayInboundMessage["context"]> {
+  // 16 runs leave room for filtered scheduled runs; the last 10 messages below
+  // stay the bound for ordinary channels.
   const snapshot = await createNeonChatSnapshot(process.cwd(), {
     channelId: message.channelId,
-    maxRuns: 8
+    maxRuns: 16
   });
   const conversation = snapshot.conversations.find((entry) => {
     return (
@@ -6913,7 +7071,7 @@ async function resolveDiscordGatewayContext(
   }
 
   return conversation.messages
-    .filter((entry) => entry.messageId !== message.messageId)
+    .filter((entry) => entry.messageId !== message.messageId && isNeonChatMessageVisibleAsContext(entry))
     .slice(-10)
     .map((entry) => ({
       direction: entry.direction,
@@ -6953,7 +7111,7 @@ async function createDiscordTapHarnessRegistry(
     codex:
       baseHarness.id === "codex-app-server"
         ? baseHarness
-        : createDiscordCodexTapHarness(inFlightRuns),
+        : createDiscordTapWatchedHarness(inFlightRuns),
     claude: baseHarness.id === "claude-cli" ? baseHarness : createDiscordClaudeTapHarness()
   };
 }
@@ -6991,6 +7149,20 @@ function createDiscordCodexTapHarness(
         }
       }
     : harness;
+}
+
+// The Discord tap's Codex harness under the stall watchdog: a stalled turn
+// gets one recovery turn instead of hanging until the turn timeout.
+function createDiscordTapWatchedHarness(
+  inFlightRuns: INeonInFlightRunRegistry,
+  override: Pick<INeonDiscordCapacityRuntime, "model" | "effort"> | undefined = undefined,
+  enableCapacityUpgradeRequests = false
+): ICodexHarness {
+  return withNeonRunStallWatchdog(createDiscordCodexTapHarness(inFlightRuns, override, enableCapacityUpgradeRequests), {
+    config: resolveNeonRunStallWatchdogConfig(process.env),
+    inFlightRuns,
+    interruptRun: interruptDiscordTapCodexTurn
+  });
 }
 
 function createDiscordClaudeTapHarness(
@@ -7090,7 +7262,7 @@ function createDiscordHarnessForRuntimeSelection(
     if (!runtime) {
       throw new Error("Selected Codex runtime is no longer present in the live catalog");
     }
-    return createDiscordCodexTapHarness(inFlightRuns, runtime, false);
+    return createDiscordTapWatchedHarness(inFlightRuns, runtime, false);
   }
   return createDiscordClaudeTapHarness({
     model: selection.model,
@@ -8613,11 +8785,17 @@ async function runChatCompletionsSmoke(): Promise<string> {
 function runCronNextRunSmoke(): string {
   const args = process.argv.slice(3);
   let nowIso: string | undefined;
+  let timeZone: string | undefined;
   const scheduleParts: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--now") {
       nowIso = args[index + 1];
+      index += 1;
+      continue;
+    }
+    if (arg === "--tz") {
+      timeZone = args[index + 1]?.trim();
       index += 1;
       continue;
     }
@@ -8632,19 +8810,26 @@ function runCronNextRunSmoke(): string {
     throw new Error(`Invalid --now timestamp: ${nowIso ?? ""}`);
   }
 
+  if (timeZone !== undefined && !isNeonValidTimeZone(timeZone)) {
+    throw new Error(`Unknown time zone for --tz: ${timeZone}`);
+  }
+
   const runs: string[] = [];
   let cursor = nowMs;
   for (let index = 0; index < 3; index += 1) {
-    const next = computeNeonNextRunAtMs(schedule, cursor);
+    const next = computeNeonNextRunAtMs(schedule, cursor, timeZone ? { timeZone } : {});
     if (next === undefined) {
       break;
     }
-    runs.push(new Date(next).toISOString());
+    runs.push(
+      new Date(next).toISOString() +
+        (timeZone ? ` = ${formatNeonZonedWindowKey(resolveNeonZonedWallClock(next, timeZone), timeZone)}` : "")
+    );
     cursor = next;
   }
 
   return [
-    `Cron schedule: ${describeNeonCronSchedule(schedule)}`,
+    `Cron schedule: ${describeNeonCronSchedule(schedule, timeZone)}`,
     `Now (UTC): ${new Date(nowMs).toISOString()}`,
     runs.length > 0 ? "Next runs (UTC):" : "Next runs: none within look-ahead window",
     ...runs.map((run, index) => `  ${index + 1}. ${run}`)
@@ -8893,12 +9078,12 @@ async function runCronCommandSmoke(): Promise<string> {
     const off = await processNeonCronCommand(
       projectRoot,
       createCronCommandSmokeMessage("/cron add deploy-check every-15m Check deploy sk-live-SHOULD-REDACT"),
-      { env: {}, now }
+      { env: { NEON_OWNER_ID: "smoke-owner" }, now }
     );
     const armed = await processNeonCronCommand(
       projectRoot,
       createCronCommandSmokeMessage("/cron add deploy-check every-15m Check deploy sk-live-SHOULD-REDACT"),
-      { env: { NEON_CRON_STORE_ENABLED: "ready" }, now }
+      { env: { NEON_CRON_STORE_ENABLED: "ready", NEON_OWNER_ID: "smoke-owner" }, now }
     );
     const listed = await processNeonCronCommand(projectRoot, createCronCommandSmokeMessage("/cron list"), {
       env: { NEON_CRON_STORE_ENABLED: "ready" },
@@ -9730,7 +9915,7 @@ async function runCronDaemonRun(): Promise<string> {
       const outcome = await service.tickOnce();
       created += outcome.execution.createdRunCount;
       process.stdout.write(
-        `tick ${outcome.state.tickCount}: due=${outcome.tick.tick.emitted.length} catchup=${outcome.tick.catchup.length} created=${outcome.execution.createdRunCount} executed=${outcome.execution.executedRunCount} failed=${outcome.execution.failedRunCount} retries=${outcome.execution.retryCount} delivered=${outcome.execution.deliveredRunCount} (total ${outcome.state.createdRunsTotal})\n`
+        `tick ${outcome.state.tickCount}: due=${outcome.tick.tick.emitted.length} catchup=${outcome.tick.catchup.length} created=${outcome.execution.createdRunCount} executed=${outcome.execution.executedRunCount} failed=${outcome.execution.failedRunCount} retries=${outcome.execution.retryCount} delivered=${outcome.execution.deliveredRunCount} silent=${outcome.execution.silentRunCount} uncertain=${outcome.execution.uncertainRunCount}${outcome.autoDisabledJobIds.length > 0 ? ` paused=${outcome.autoDisabledJobIds.join(",")}` : ""} (total ${outcome.state.createdRunsTotal})\n`
       );
     }
     await service.stop();
@@ -9753,20 +9938,69 @@ async function runCronStoreList(): Promise<string> {
 }
 
 async function runCronAdd(): Promise<string> {
+  // Function-local: commands run during top-level await, before later module constants exist.
+  const cronAddUsage =
+    "Usage: cron-add <id> <schedule|at:YYYY-MM-DDTHH:MM> <label...> [--tz <zone>] [--prompt <text>] [--agent <id>] [--active-hours HH:MM-HH:MM] [--quiet]";
+  const cronAddValueFlags = new Set(["--tz", "--prompt", "--agent", "--active-hours", "--config-root"]);
+  const positional: string[] = [];
+  const values = new Map<string, string>();
+  let quiet = false;
   const args = process.argv.slice(3);
-  const id = args[0]?.trim();
-  const schedule = args[1]?.trim();
-  const label = args.slice(2).join(" ").trim();
-  if (!id || !schedule || !label) {
-    return "Usage: cron-add <id> <schedule> <label...>";
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--quiet") {
+      quiet = true;
+    } else if (cronAddValueFlags.has(arg)) {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith("--")) {
+        return `cron-add option ${arg} needs a value\n${cronAddUsage}`;
+      }
+      values.set(arg, value);
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      return `Unknown cron-add option: ${arg}\n${cronAddUsage}`;
+    } else {
+      positional.push(arg);
+    }
   }
+  const id = positional[0]?.trim();
+  const schedule = positional[1]?.trim();
+  const label = positional.slice(2).join(" ").trim();
+  if (!id || !schedule || !label) {
+    return cronAddUsage;
+  }
+  // The owner identity comes from onboarding (applied as NEON_OWNER_ID at startup).
+  const ownerId = readOptionalEnv("NEON_OWNER_ID");
+  if (!ownerId) {
+    return [
+      `Cron store add ${id}: rejected`,
+      "No owner identity is linked yet; run neonika onboard first (or pass --config-root of an onboarded setup)."
+    ].join("\n");
+  }
+  const prompt = values.get("--prompt");
+  const agentId = values.get("--agent");
+  const activeHours = values.get("--active-hours");
   return runCronStoreMutation({
     id,
     mutation: "add",
     atMs: Date.now(),
     schedule,
-    label
+    label,
+    timeZone: values.get("--tz") ?? resolveNeonCronDefaultTimeZone(process.env),
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(agentId !== undefined ? { agentId } : {}),
+    ...(activeHours !== undefined ? { activeHours } : {}),
+    ...(quiet ? { quiet } : {}),
+    ownerId
   });
+}
+
+function runCronPropose(): string {
+  const outcome = runNeonCronProposeCommand(process.argv.slice(3), { projectRoot: process.cwd() });
+  if (outcome.exitCode !== 0) {
+    process.exitCode = outcome.exitCode;
+  }
+  return outcome.output;
 }
 
 async function runCronEdit(): Promise<string> {
@@ -9813,7 +10047,9 @@ async function runCronStoreStateMutation(mutation: TNeonCronJobMutation): Promis
 async function runCronStoreMutation(input: IResolveNeonCronMutationInput): Promise<string> {
   const projectRoot = process.cwd();
   const before = projectNeonCronStoreJobs(await readNeonCronStoreEvents(projectRoot));
-  const resolved = resolveNeonCronMutation(before, input);
+  // The daemon runs agents from the project roster, so an agent is checked against it too.
+  const agentProfiles = input.agentId !== undefined ? (await loadNeonAgentProfiles(projectRoot)).profiles : undefined;
+  const resolved = resolveNeonCronMutation(before, input, agentProfiles ? { agentProfiles } : {});
   if (!resolved.ok) {
     return [`Cron store ${input.mutation} ${input.id}: rejected`, resolved.reason, "", renderNeonCronStoreJobs(before)].join("\n");
   }
@@ -12285,12 +12521,28 @@ async function runNodesSmoke(): Promise<string> {
 
 async function runDoctorSmoke(): Promise<string> {
   const snapshot = await createNeonDoctorSnapshot(process.cwd(), {
-    includeMemoryStatus: true
+    includeMemoryStatus: true,
+    serviceAudit: { targets: await resolveServiceAuditCliTargets() }
   });
 
   return process.argv.includes("--explain")
     ? renderNeonDoctorExplainReport(snapshot)
     : renderNeonDoctorReport(snapshot);
+}
+
+async function runServiceAudit(): Promise<string> {
+  const snapshot = await createNeonServiceAuditSnapshot({ targets: await resolveServiceAuditCliTargets() });
+
+  return process.argv.includes("--json")
+    ? JSON.stringify(snapshot, null, 2)
+    : renderNeonServiceAuditReport(snapshot);
+}
+
+async function resolveServiceAuditCliTargets(): Promise<INeonServiceAuditTargets> {
+  return await resolveNeonServiceAuditTargets({
+    platform: platform(),
+    configRoot: resolveNeonSetupPaths(readFlagValue(process.argv.slice(3), "--config-root")).configRoot
+  });
 }
 
 async function runDoctorFixSmoke(): Promise<string> {
@@ -12970,12 +13222,14 @@ async function runRuntimeServiceServe(): Promise<undefined> {
 
 async function serveMissionControl(allowPortFallback: boolean): Promise<undefined> {
   const handle = await listenMissionControlServer({ allowPortFallback });
+  const allowedHostProblem = describeNeonGatewayAllowedHostProblem(process.env);
 
   console.log(
     [
       "Mission Control server: ready",
       `URL: ${handle.url}/mission-control`,
       `API: ${handle.url}/api/neon-mission-control/gateway`,
+      ...(allowedHostProblem ? [`Warning: ${allowedHostProblem}`] : []),
       "Stop: Ctrl+C"
     ].join("\n")
   );
@@ -14602,6 +14856,7 @@ function resolveContextChannel(value: string | undefined): TNeonChannel {
     case "discord":
     case "telegram":
     case "whatsapp":
+    case "slack":
     case "webchat":
     case "device":
       return value;

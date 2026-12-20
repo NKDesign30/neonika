@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -53,6 +56,8 @@ export interface IExecuteNeonExactlyOnceDeliveryOptions {
   readonly send: (target: INeonDeliveryQueueTarget) => Promise<INeonOutboundSendResult>;
   readonly now?: () => Date;
   readonly lockStaleMs?: number;
+  /** `false` leaves an ambiguous prior attempt for reconciliation instead of sending it again. */
+  readonly retryUncertain?: boolean;
 }
 
 export interface IReadNeonDeliveryReceiptsOptions {
@@ -94,6 +99,15 @@ export async function executeNeonExactlyOnceDelivery(
     const lockedDecision = resolveExistingReceipt(current, options.payloadHash, intentKey);
     if (lockedDecision) {
       return lockedDecision;
+    }
+    if (options.retryUncertain === false && (current?.state === "attempting" || current?.state === "uncertain")) {
+      return {
+        state: "transport-error",
+        intentKey,
+        outboundSent: false,
+        attempts: current.attempts,
+        reason: "prior delivery is unconfirmed"
+      };
     }
 
     const attemptedAt = now().toISOString();

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { IncomingMessage, ServerResponse, type Server } from "node:http";
+import { Socket } from "node:net";
 import { describe, it } from "node:test";
 
 import {
@@ -66,6 +68,249 @@ import {
   type INeonSkillInventorySnapshot,
   type INeonSessionsSnapshot,
 } from "../src/index.js";
+
+// Every GET route that carries operator data. A peer that is not a direct
+// loopback client must not read any of them without the gateway token.
+const operatorDataGetRoutes = [
+  "/api/neon-gateway/status",
+  "/api/neon-gateway/runs",
+  "/api/neon-gateway/lifecycle",
+  "/api/neon-gateway/events",
+  "/api/neon-gateway/routes",
+  "/api/neon-roundtable",
+  "/api/neon-channels",
+  "/api/neon-tools",
+  "/api/neon-chat/conversations",
+  "/api/neon-sessions",
+  "/api/memory/v3/search",
+  "/api/neon-indexer",
+  "/api/neon-indexer-activity",
+  "/api/neon-live-index-daemon",
+  "/api/neon-transcript",
+  "/api/neon-usage",
+  "/api/neon-sites/analytics",
+  "/api/neon-sites",
+  "/api/neon-run-tasks",
+  "/api/neon-workboard",
+  "/api/workboard/cards",
+  "/api/neon-flows/plan",
+  "/api/neon-flows",
+  "/api/neon-context/pack",
+  "/api/neon-activity/stream",
+  "/api/neon-activity",
+  "/api/neon-replay/stream",
+  "/api/neon-replay/page",
+  "/api/neon-replay",
+  "/api/neon-delivery/queue",
+  "/api/neon-cutover",
+  "/api/neon-gates",
+  "/api/neon-blocked-readiness",
+  "/api/neon-canary-stability",
+  "/api/neon-live-session-readiness",
+  "/api/neon-mirror/evidence",
+  "/api/neon-agents",
+  "/api/neon-automation",
+  "/api/neon-cron",
+  "/api/neon-heartbeat",
+  "/api/neon-workspace",
+  "/api/neon-nodes",
+  "/api/neon-nodes/pairing",
+  "/api/neon-nodes/pairing/token-gate",
+  "/api/neon-nodes/pairing/canary-tokens",
+  "/api/neon-nodes/device-sessions",
+  "/api/neon-nodes/devices",
+  "/api/neon-nodes/action-requests",
+  "/api/neon-nodes/transport",
+  "/api/neon-nodes/runner",
+  "/api/neon-nodes/runner/service",
+  "/api/neon-nodes/runner/service/actions",
+  "/api/neon-nodes/runner/service/canary",
+  "/api/neon-approvals",
+  "/api/neon-logs",
+  "/api/neon-doctor",
+  "/api/neon-onboarding",
+  "/api/neon-skills/policy",
+  "/api/neon-skills",
+  "/api/neon-extensions",
+  "/api/neon-plugins/install-plan",
+  "/api/neon-plugins",
+  "/api/neon-mission-control/gateway",
+  "/api/a-route-added-later",
+  "/mission-control",
+  "/mission-control/approvals",
+  "/control-ui/index.html"
+] as const;
+
+const mutationRoutes = [
+  "/api/neon-live-index-sync",
+  "/api/neon-live-index-daemon",
+  "/api/neon-nodes/runner/service/actions",
+  "/api/neon-nodes/runner/service/actions/approvals",
+  "/api/neon-nodes/runner/service/actions/executions",
+  "/api/neon-delivery/approval",
+  "/api/neon-tools/document-extract",
+  "/api/neon-chat/send",
+  "/api/neon-runs/control",
+  "/api/workboard/rpc",
+  "/api/neon-workboard/rpc"
+] as const;
+
+describe("Gateway access for peers that are not direct loopback clients", () => {
+  it("refuses every operator route to a LAN peer that forges a loopback Host, and every write without the token", async () => {
+    const projectRoot = await createTempProjectRoot();
+    try {
+      const handle = await listenNeonGatewayHttpServer({ projectRoot }, { host: "127.0.0.1", port: 0 });
+      try {
+        for (const path of operatorDataGetRoutes) {
+          const remote = await dispatchFromPeer(handle.server, { path, remoteAddress: "203.0.113.7" });
+          assert.deepEqual(remote, { status: 403, body: { error: "loopback-only" } }, path);
+          const proxied = await dispatchFromPeer(handle.server, { path, remoteAddress: "127.0.0.1", headers: { "x-forwarded-for": "203.0.113.5" } });
+          assert.equal(proxied.status, 403, `${path} via a local proxy`);
+        }
+        for (const path of mutationRoutes) {
+          const remote = await dispatchFromPeer(handle.server, { path, method: "POST", remoteAddress: "203.0.113.7", body: "{}" });
+          assert.deepEqual(remote, { status: 401, body: { error: "neon-http-mutation-auth-required" } }, path);
+          const proxied = await dispatchFromPeer(handle.server, { path, method: "POST", remoteAddress: "127.0.0.1", headers: { forwarded: "for=203.0.113.5" }, body: "{}" });
+          assert.equal(proxied.status, 401, `${path} via a local proxy`);
+        }
+
+        assert.equal((await dispatchFromPeer(handle.server, { path: "/api/neon-gateway/protocol", remoteAddress: "203.0.113.7" })).status, 200);
+        assert.equal((await fetch(`${handle.url}/api/neon-gateway/status`)).status, 200, "a direct loopback client still reads");
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("lets a remote node runner poll and submit results with its device session, and nothing else", async () => {
+    const projectRoot = await createTempProjectRoot();
+    try {
+      const setup = await createHttpTransportDispatch(projectRoot);
+      const handle = await listenNeonGatewayHttpServer({ projectRoot }, { host: "127.0.0.1", port: 0 });
+      const session = { "x-neon-node-session-id": setup.sessionId, "x-neon-node-session-secret": setup.sessionSecret };
+      try {
+        const unauthenticated = await dispatchFromPeer(handle.server, { path: "/api/neon-nodes/transport/poll", remoteAddress: "198.51.100.20" });
+        assert.deepEqual(unauthenticated, { status: 401, body: { error: "node-session-auth-required" } });
+
+        const poll = await dispatchFromPeer(handle.server, { path: "/api/neon-nodes/transport/poll", remoteAddress: "198.51.100.20", headers: session });
+        assert.equal(poll.status, 200);
+        const dispatches = (poll.body as { readonly dispatches: readonly { readonly dispatchId: string }[] }).dispatches;
+        assert.deepEqual(dispatches.map((dispatch) => dispatch.dispatchId), [setup.dispatchId]);
+
+        const submitted = await dispatchFromPeer(handle.server, {
+          path: "/api/neon-nodes/transport/results",
+          method: "POST",
+          remoteAddress: "198.51.100.20",
+          headers: { ...session, "content-type": "application/json" },
+          body: JSON.stringify({ dispatchId: setup.dispatchId, summary: "listed", entries: [], totalEntries: 0, truncated: false })
+        });
+        assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+
+        // The device session is no key to the operator routes.
+        const sessions = await dispatchFromPeer(handle.server, { path: "/api/neon-nodes/device-sessions", remoteAddress: "198.51.100.20", headers: session });
+        assert.deepEqual(sessions, { status: 403, body: { error: "loopback-only" } });
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("opens operator routes to a remote client that presents the gateway token", async () => {
+    const projectRoot = await createTempProjectRoot();
+    const previousToken = process.env[NEON_GATEWAY_HTTP_MUTATION_TOKEN_ENV];
+    process.env[NEON_GATEWAY_HTTP_MUTATION_TOKEN_ENV] = "peer-access-token";
+    try {
+      const handle = await listenNeonGatewayHttpServer({ projectRoot }, { host: "127.0.0.1", port: 0 });
+      try {
+        const withToken = await dispatchFromPeer(handle.server, {
+          path: "/api/neon-nodes/device-sessions",
+          remoteAddress: "203.0.113.7",
+          headers: { authorization: "Bearer peer-access-token" }
+        });
+        assert.equal(withToken.status, 200);
+        const wrongToken = await dispatchFromPeer(handle.server, {
+          path: "/api/neon-nodes/device-sessions",
+          remoteAddress: "203.0.113.7",
+          headers: { authorization: "Bearer another-token" }
+        });
+        assert.deepEqual(wrongToken, { status: 403, body: { error: "loopback-only" } });
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      if (previousToken === undefined) {
+        delete process.env[NEON_GATEWAY_HTTP_MUTATION_TOKEN_ENV];
+      } else {
+        process.env[NEON_GATEWAY_HTTP_MUTATION_TOKEN_ENV] = previousToken;
+      }
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+});
+
+// Drives the server's request handler with a socket whose peer address the test
+// chooses, since a real non-loopback connection is not available here. The Host
+// header is always the forged loopback name.
+async function dispatchFromPeer(
+  server: Server,
+  input: {
+    readonly path: string;
+    readonly remoteAddress: string;
+    readonly method?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly body?: string;
+  }
+): Promise<{ readonly status: number; readonly body: unknown }> {
+  const socket = new Socket();
+  Object.defineProperty(socket, "remoteAddress", { value: input.remoteAddress });
+  const request = new IncomingMessage(socket);
+  request.method = input.method ?? "GET";
+  request.url = input.path;
+  request.headers = { host: "127.0.0.1", ...input.headers };
+  if (input.body !== undefined) {
+    request.headers["content-length"] = String(Buffer.byteLength(input.body));
+  }
+  request.push(input.body ?? null);
+  if (input.body !== undefined) {
+    request.push(null);
+  }
+  const response = new ServerResponse(request);
+  const chunks: string[] = [];
+  const finished = new Promise<{ readonly status: number; readonly body: unknown }>((resolvePromise) => {
+    response.write = ((chunk: unknown) => {
+      chunks.push(String(chunk));
+      // A stream route keeps the response open; its first write is the answer.
+      resolvePromise({ status: response.statusCode, body: undefined });
+      return true;
+    }) as typeof response.write;
+    response.end = ((chunk?: unknown) => {
+      if (chunk !== undefined) {
+        chunks.push(String(chunk));
+      }
+      const text = chunks.join("");
+      let body: unknown = text;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        // HTML pages and streams answer with text.
+      }
+      resolvePromise({ status: response.statusCode, body });
+      return response;
+    }) as typeof response.end;
+  });
+
+  server.emit("request", request, response);
+  try {
+    return await finished;
+  } finally {
+    response.destroy();
+    socket.destroy();
+  }
+}
 
 describe("Neonika Gateway HTTP server", () => {
   it("serves persisted gateway status over HTTP", async () => {

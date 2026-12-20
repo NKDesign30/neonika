@@ -198,6 +198,58 @@ export {
   type INeonWhatsAppTapLock
 } from "./channels/whatsappTapLock.js";
 export {
+  adaptSlackEventToChannelInbound,
+  decideNeonSlackInbound,
+  normalizeNeonSlackContent,
+  parseNeonSlackMessageEvent,
+  type INeonSlackInboundPolicy,
+  type INeonSlackMessageEvent
+} from "./channels/slackInbound.js";
+export {
+  resolveNeonSlackTapConfig,
+  type INeonSlackTapConfig,
+  type TNeonSlackReplyPlacement
+} from "./gateway/slackTapConfig.js";
+export { chunkNeonSlackReply, formatNeonSlackMrkdwn } from "./gateway/slackReplyFormat.js";
+export {
+  createNeonSlackGatewayMessage,
+  dispatchNeonSlackMessage,
+  resolveSlackThreadTs,
+  type INeonSlackDispatchDependencies,
+  type INeonSlackDispatchInput,
+  type INeonSlackDispatchResult,
+  type INeonSlackReplyTransport,
+  type TNeonSlackDispatchState
+} from "./channels/slackChannelDispatch.js";
+export {
+  createNeonSlackReplyTransport,
+  fetchNeonSlackIdentity,
+  openNeonSlackSocketUrl,
+  type INeonSlackIdentity,
+  type INeonSlackWebApiOptions
+} from "./gateway/slackWebApi.js";
+export {
+  createNeonSlackWsSocket,
+  runNeonSlackSocketMode,
+  type INeonSlackSocket,
+  type INeonSlackSocketModeOptions,
+  type TNeonSlackSocketStatus
+} from "./gateway/slackSocketMode.js";
+export {
+  resolveNeonSlackOutboundStage,
+  resolveNeonSlackOutboundStageFromState
+} from "./gateway/slackOutboundGate.js";
+export {
+  assertNeonSlackTapWorkspace,
+  createNeonSlackInboundReplayGuard,
+  createNeonSlackTapEventHandler,
+  createNeonSlackTapHarness,
+  runNeonSlackTap,
+  type INeonSlackTapHandlerOptions,
+  type IRunNeonSlackTapOptions,
+  type TNeonSlackTapOutcome
+} from "./gateway/slackTap.js";
+export {
   createNeonAutomationSnapshot,
   evaluateNeonCronRunIntent,
   renderNeonAutomationCronJobReport,
@@ -241,10 +293,22 @@ export {
 } from "./automation/cronCommandIngress.js";
 export {
   computeNeonNextRunAtMs,
+  computeNeonNextZonedCronSlot,
   describeNeonCronSchedule,
+  formatNeonZonedWindowKey,
+  isNeonCronOneShotFinished,
   isNeonCronScheduleDue,
+  isNeonValidTimeZone,
+  neonCronMaxCatchUpMs,
   parseNeonCronSchedule,
+  resolveNeonCronDueWindow,
+  resolveNeonZonedWallClock,
+  resolveNeonZonedWallClockMs,
+  type INeonCronDueWindow,
   type INeonCronFields,
+  type INeonCronScheduleZone,
+  type INeonZonedCronSlot,
+  type INeonZonedWallClock,
   type TNeonCronSchedule
 } from "./automation/cronSchedule.js";
 export {
@@ -262,10 +326,27 @@ export {
 export {
   buildNeonCronShadowRun,
   executeNeonCronRunIntents,
+  neonCronDefaultAgentId,
   type IExecuteNeonCronRunIntentsOptions,
   type INeonCronExecutionResult,
+  type INeonCronRunOutcome,
   type INeonCronShadowRunEmission
 } from "./automation/cronRunExecutor.js";
+export {
+  describeNeonCronJobAutoDisabled,
+  neonCronAutoDisableAfterFailures,
+  neonCronFailureBackoffMs,
+  notifyNeonCronJobAutoDisabled,
+  readNeonCronJobHealth,
+  recordNeonCronJobOutcomes,
+  resolveNeonCronJobHealthPath,
+  selectNeonCronJobHealth,
+  writeNeonCronJobHealth,
+  type INeonCronJobAutoDisable,
+  type INeonCronJobHealth,
+  type INeonCronJobHealthEntry,
+  type INeonCronJobOutcomeRecord
+} from "./automation/cronJobHealth.js";
 export {
   appendNeonCronIntentLog,
   buildNeonCronIntentEntries,
@@ -284,6 +365,8 @@ export {
   readNeonCronStoreEvents,
   renderNeonCronDeliveryPreview,
   renderNeonCronStoreJobs,
+  neonCronTimeZoneEnvKey,
+  resolveNeonCronDefaultTimeZone,
   resolveNeonCronMutation,
   resolveNeonCronStoreGate,
   resolveNeonCronStorePath,
@@ -292,14 +375,57 @@ export {
   type INeonCronStoreGate,
   type INeonCronStoreJob,
   type IResolveNeonCronMutationInput,
+  type IResolveNeonCronMutationOptions,
   type TNeonCronJobMutation,
   type TNeonCronMutationResolution,
   type TNeonCronStoreAppendState
 } from "./automation/cronStore.js";
 export {
+  describeNeonScheduledTurnSchedule,
+  formatNeonScheduledTurnWhen,
+  resolveNeonCronMinimumGapMinutes,
+  type TNeonScheduledTurnDescribeStyle
+} from "./automation/scheduledTurnDescribe.js";
+export {
+  assertNeonScheduledTurnProposalLimits,
+  buildNeonScheduledTurnProposal,
+  isNeonScheduledTurnProposalAwaitingOwner,
+  isNeonScheduledTurnProposalId,
+  NeonScheduledTurnProposalInputError,
+  neonScheduledTurnMaxActivePerOwner,
+  neonScheduledTurnMinGapMinutes,
+  neonScheduledTurnProposalPromptMaxLength,
+  neonScheduledTurnProposalTtlMs,
+  openNeonScheduledTurnProposalStore,
+  resolveNeonScheduledTurnProposalPath,
+  revalidateNeonScheduledTurnProposal,
+  runNeonCronProposeCommand,
+  type IBuildNeonScheduledTurnProposalOptions,
+  type INeonCronProposeContext,
+  type INeonCronProposeOutcome,
+  type INeonScheduledTurnProposal,
+  type INeonScheduledTurnProposalClaim,
+  type INeonScheduledTurnProposalInput,
+  type INeonScheduledTurnProposalStore,
+  type TNeonScheduledTurnProposalSchedule,
+  type TNeonScheduledTurnProposalState
+} from "./automation/scheduledTurnProposals.js";
+export {
+  formatNeonScheduledTurnProposalMarker,
+  NEON_SCHEDULED_TURN_MARKER_INSTRUCTION,
+  neonScheduledTurnMissingProposalNote,
+  parseNeonScheduledTurnMarker,
+  type INeonScheduledTurnMarker,
+  type INeonScheduledTurnMarkerParseResult
+} from "./automation/scheduledTurnMarker.js";
+export {
   buildNeonCronStoreAutomationJobs,
   createNeonCronStoreAutomationSnapshot,
-  type ICreateNeonCronStoreAutomationSnapshotOptions
+  isNeonCronStoreJobActive,
+  isNeonCronStoreJobPaused,
+  readNeonCronJobRunState,
+  type ICreateNeonCronStoreAutomationSnapshotOptions,
+  type INeonCronJobRunState
 } from "./automation/cronStoreSnapshot.js";
 export {
   createNeonCronDaemonService,
@@ -320,6 +446,7 @@ export {
   seekNextActivePhaseDueMs
 } from "./automation/heartbeatSchedule.js";
 export {
+  isNeonWallMinuteWithinActiveHours,
   isWithinNeonHeartbeatActiveHours,
   parseNeonHeartbeatActiveHoursTime,
   type INeonHeartbeatActiveHours
@@ -618,6 +745,39 @@ export {
   type INeonCloudSyncedStateDir,
   type TNeonCloudSyncStorage
 } from "./doctor/stateIntegrity.js";
+export {
+  buildNeonServiceAuditDoctorCheck,
+  createNeonServiceAuditSnapshot,
+  renderNeonServiceAuditReport,
+  resolveNeonServiceAuditChildEnv,
+  type ICreateNeonServiceAuditOptions,
+  type INeonServiceAuditSnapshot,
+  type INeonServiceAuditTargets,
+  type INeonServiceAuditTotals
+} from "./doctor/serviceAudit.js";
+export {
+  classifyNeonServiceRuntime,
+  NEON_SERVICE_AUDIT_TIMEOUT_MS,
+  NEON_SERVICE_CRASH_LOOP_FAIL_RESTARTS,
+  NEON_SERVICE_CRASH_LOOP_WARN_RESTARTS,
+  NEON_SERVICE_LOOP_WINDOW_SECONDS,
+  NEON_SERVICE_RESTART_RATE_WARN_PER_HOUR,
+  type INeonServiceAuditEntry,
+  type INeonServiceCommandOptions,
+  type INeonServiceCommandResult,
+  type INeonServiceExit,
+  type INeonServiceRuntime,
+  type TNeonServiceAuditReason,
+  type TNeonServiceAutoRestart,
+  type TNeonServiceCommandRunner,
+  type TNeonServiceManager
+} from "./doctor/serviceAuditRuntime.js";
+export { parseLaunchctlDisabled } from "./doctor/serviceAuditLaunchd.js";
+export { parseSystemdUnit } from "./doctor/serviceAuditSystemd.js";
+export {
+  resolveNeonServiceAuditTargets,
+  type IResolveNeonServiceAuditTargetsOptions
+} from "./doctor/serviceAuditTargets.js";
 export {
   createNeonOnboardingSnapshot,
   renderNeonOnboardingReport,
@@ -1050,11 +1210,13 @@ export {
 export {
   createNeonNodeDeviceSessionSnapshot,
   openNeonNodeDeviceSession,
+  readNeonNodeDeviceSessionAuthority,
   readNeonNodeDeviceSessionRecords,
   renderNeonNodeDeviceSessionReport,
   resolveNeonNodeDeviceSessionPaths,
   verifyNeonNodeDeviceSessionSecret,
   type INeonNodeDeviceSessionActionPolicy,
+  type INeonNodeDeviceSessionAuthority,
   type INeonNodeDeviceSessionBlockedScope,
   type INeonNodeDeviceSessionHandshakeInput,
   type INeonNodeDeviceSessionHandshakeResult,
@@ -1072,6 +1234,16 @@ export {
   type TNeonNodeDeviceSessionSnapshotState,
   type TNeonNodeDeviceSessionState
 } from "./nodes/neonNodeDeviceSessions.js";
+export {
+  createNeonNodeDeviceOverviewSnapshot,
+  type ICreateNeonNodeDeviceOverviewOptions,
+  type INeonNodeDeviceContactWindow,
+  type INeonNodeDeviceOverviewDevice,
+  type INeonNodeDeviceOverviewSession,
+  type INeonNodeDeviceOverviewSnapshot,
+  type TNeonNodeDeviceContactWindowState,
+  type TNeonNodeDeviceOverviewState
+} from "./nodes/neonNodeDeviceOverview.js";
 export {
   createNeonNodesSnapshot,
   renderNeonNodesReport,
@@ -1315,15 +1487,24 @@ export {
   type TNeonHarnessSelectionReason
 } from "./harness/harnessSelector.js";
 export {
+  deliverNeonScheduledNotice,
+  deliverNeonScheduledRun,
   executeNeonScheduledAgentRun,
+  isNeonChatMessageVisibleAsContext,
+  isNeonScheduledNoReply,
+  isNeonScheduledRunId,
+  neonScheduledNoReplyToken,
   resolveNeonScheduledAgentExecutionGate,
+  type IDeliverNeonScheduledRunOptions,
   type IExecuteNeonScheduledAgentRunOptions,
   type INeonScheduledAgentExecutionGate,
   type INeonScheduledAgentExecutionResult,
   type INeonScheduledAgentRuntime,
   type INeonScheduledAgentSpecification,
+  type INeonScheduledDeliveryResult,
   type TNeonScheduledAgentExecutionReason,
-  type TNeonScheduledAgentExecutionState
+  type TNeonScheduledAgentExecutionState,
+  type TNeonScheduledDeliveryOutcome
 } from "./automation/scheduledAgentExecution.js";
 export {
   ClaudeStreamProcessTransport,
@@ -1336,9 +1517,10 @@ export {
   type IClaudeStreamTransport,
   type TClaudeProcessSpawn
 } from "./harness/claudeStreamTransport.js";
-export { redactHarnessEvent, redactSnapshotText, redactText } from "./harness/redaction.js";
+export { boundRedactedSnapshotText, redactHarnessEvent, redactSnapshotText, redactText } from "./harness/redaction.js";
 export type { IRedactSnapshotTextOptions } from "./harness/redaction.js";
 export { sliceUtf16Safe, truncateUtf16Safe } from "./text/utf16Safe.js";
+export { readFileTailLines, type IReadFileTailOptions, type TFileTailResult } from "./text/fileTail.js";
 export { deriveCodexSessionKey, hashWorkspace } from "./harness/sessionKey.js";
 export {
   CodexAppServerClientPool,
@@ -1406,6 +1588,18 @@ export {
   type INeonCanaryReplyLoopResult,
   type TNeonCanaryReplyLoopState
 } from "./gateway/canaryReplyLoop.js";
+export {
+  countNeonScheduledTurnActiveJobs,
+  createNeonScheduledTurnCardRuntime,
+  isNeonScheduledTurnCardActionType,
+  type ICreateNeonScheduledTurnCardRuntimeOptions,
+  type INeonScheduledTurnCardOwner,
+  type INeonScheduledTurnCardPresentInput,
+  type INeonScheduledTurnCardRuntime,
+  type INeonScheduledTurnCardTransport,
+  type TNeonScheduledTurnCardPresentResult,
+  type TNeonScheduledTurnCardRejectReason
+} from "./gateway/scheduledTurnCards.js";
 export {
   createNeonDiscordVoiceReplyAttachment,
   NEON_DISCORD_VOICE_REPLY_MAX_AUDIO_BYTES,
@@ -2030,6 +2224,37 @@ export {
   type TNeonRunLifecycleDecisionState
 } from "./gateway/inFlightRunRegistry.js";
 export {
+  buildNeonRunStallRecoveryPrompt,
+  classifyNeonRunExternalAction,
+  createNeonRunStallMarkerEvent,
+  decideNeonRunStall,
+  NEON_RUN_STALL_ABORT_MS,
+  NEON_RUN_STALL_INTERRUPT_FAILED_MESSAGE,
+  NEON_RUN_STALL_RECOVERY_FAILED_MESSAGE,
+  NEON_RUN_STALL_RECOVERY_PROMPT,
+  NEON_RUN_STALL_TOOL_ABORT_MS,
+  NEON_RUN_STALL_WARN_MS,
+  NEON_RUN_STALL_WATCHDOG_TOOL_NAME,
+  readNeonRunStallMarker,
+  resolveNeonRunStallWatchdogConfig,
+  withNeonRunStallWatchdog,
+  type INeonRunExternalAction,
+  type INeonRunStallMarker,
+  type INeonRunStallScheduler,
+  type INeonRunStallTurn,
+  type INeonRunStallWatchdogConfig,
+  type INeonRunStallWatchdogOptions,
+  type TNeonRunStallDecision,
+  type TNeonRunStallStage
+} from "./gateway/runStallWatchdog.js";
+export {
+  evaluateNeonRunStallWatchdogSmoke,
+  renderNeonRunStallWatchdogSmokeReport,
+  runNeonRunStallWatchdogSmoke,
+  type INeonRunStallWatchdogSmokeOptions,
+  type INeonRunStallWatchdogSmokeReport
+} from "./gateway/runStallWatchdogSmoke.js";
+export {
   createNeonSessionActorQueue,
   NeonSessionActorQueue,
   NEON_SESSION_ACTOR_QUEUE_DEFAULT_MAX_IDLE_MS,
@@ -2251,6 +2476,12 @@ export {
   type TNeonHttpMutationAuthState
 } from "./gateway/httpMutationAuth.js";
 export {
+  NEON_GATEWAY_ALLOWED_HOST_ENV,
+  describeNeonGatewayAllowedHostProblem,
+  resolveNeonGatewayHostPolicy,
+  type INeonGatewayHostPolicy
+} from "./gateway/hostAllowlist.js";
+export {
   NEON_GATEWAY_EVENT_STREAM_HEARTBEAT_MS,
   createNeonGatewayRuntimeController,
   formatNeonGatewayEventStreamFrame,
@@ -2414,6 +2645,7 @@ export {
   renderNeonMissionControlCronDaemonStatusPanel,
   type ICreateNeonCronDaemonStatusSnapshotOptions,
   type INeonCronDaemonStatusJob,
+  type INeonCronDaemonStatusProposal,
   type INeonCronDaemonStatusSnapshot
 } from "./missionControl/cronDaemonStatusPanel.js";
 export {
@@ -2424,6 +2656,55 @@ export {
   type INeonHeartbeatDaemonStatusAgent,
   type INeonHeartbeatDaemonStatusSnapshot
 } from "./missionControl/heartbeatDaemonStatusPanel.js";
+export {
+  createNeonApprovalInboxSnapshot,
+  type ICreateNeonApprovalInboxOptions,
+  type INeonApprovalInboxItem,
+  type INeonApprovalInboxSnapshot,
+  type INeonApprovalInboxSourceStatus,
+  type TNeonApprovalItemState,
+  type TNeonApprovalSource,
+  type TNeonApprovalSourceState
+} from "./missionControl/approvalInbox.js";
+export {
+  NEON_LOG_SOURCES,
+  NEON_LOG_TAIL_DEFAULT_LINES,
+  NEON_LOG_TAIL_MAX_LINES,
+  NEON_LOG_STALE_AFTER_MS,
+  createDefaultNeonLogTailRuntime,
+  createNeonLogCatalogSnapshot,
+  isNeonLogServiceId,
+  neonLogLocationsUnder,
+  parseNeonLogTailLines,
+  readNeonLogTail,
+  resolveNeonLogLocations,
+  type INeonLogCatalogEntry,
+  type INeonLogLocations,
+  type INeonLogCatalogSnapshot,
+  type INeonLogSourceSummary,
+  type INeonLogTailLine,
+  type INeonLogTailRuntime,
+  type INeonLogTailSnapshot,
+  type TNeonLogLevel,
+  type TNeonLogServiceId,
+  type TNeonLogStream,
+  type TNeonLogTailUnavailableReason
+} from "./missionControl/logTail.js";
+export {
+  projectNeonLogServiceStates,
+  readNeonLogServiceStates,
+  type INeonLogServiceStates,
+  type TNeonLogServiceAudit,
+  type TNeonLogServiceRole,
+  type TNeonLogServiceState
+} from "./missionControl/logSourceServices.js";
+export {
+  resolveNeonOperatorViewResponse,
+  type INeonOperatorViewRequest,
+  type INeonOperatorViewResponse
+} from "./missionControl/operatorRoutes.js";
+export { redactNeonOperatorKeyValues } from "./missionControl/operatorKeyValues.js";
+export { redactNeonOperatorLabel, redactNeonOperatorText, redactNeonOperatorTimestamp } from "./missionControl/operatorText.js";
 export {
   NEON_BLOCKED_ROW_READINESS,
   createNeonBlockedRowReadinessSnapshot,
@@ -2568,6 +2849,7 @@ export {
   renderNeonRuntimeServiceOperationReport,
   renderNeonRuntimeServiceReport,
   resolveNeonRuntimePredecessorCommands,
+  resolveNeonRuntimeServiceInstalledLabel,
   resolveNeonRuntimeServiceMutationGate,
   waitForNeonRuntimeServiceHealthUnavailable,
   type ICreateNeonRuntimeServicePlanOptions,
@@ -2579,6 +2861,7 @@ export {
   type INeonRuntimeServiceEnvironmentLoadResult,
   type IProbeNeonRuntimeServiceHealthOptions,
   type INeonRuntimeServiceHealth,
+  type INeonRuntimeServiceInstalledLabel,
   type INeonRuntimeServiceObservation,
   type INeonRuntimeServiceOperationResult,
   type INeonRuntimeServiceMutationGate,
@@ -2766,7 +3049,7 @@ export {
   resolveHarnessStatePaths,
   type IHarnessStatePaths
 } from "./harness/statePaths.js";
-export { isNeonHarnessId } from "./harness/types.js";
+export { isNeonChannel, isNeonHarnessId, NEON_CHANNELS } from "./harness/types.js";
 export type {
   IAgentAttachment,
   ICodexHarness,
@@ -2775,6 +3058,7 @@ export type {
   ICodexSessionBinding,
   IMemoryAttachment,
   IMemoryExcerpt,
+  TAgentHarnessTurnState,
   TAgentRuntime,
   TCodexHarnessEvent,
   THarnessRunMode,
@@ -3285,6 +3569,8 @@ export {
   pickNeonProgressLabel,
   progressLineFromHarnessEvent,
   renderNeonDiscordProgressCard,
+  renderNeonDiscordStallRecovery,
+  renderNeonDiscordStallWarning,
   shouldStartNeonDiscordProgressCard,
   type INeonDiscordProgressCardFinishResult,
   type INeonDiscordProgressCardHandle,

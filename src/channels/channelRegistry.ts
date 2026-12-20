@@ -2,12 +2,12 @@
  * Neon channel registry.
  *
  * Read-only projection that folds the static channel manifest catalog
- * (`channelManifest.ts`) together with Discord route inspection and WhatsApp
- * linked-session readiness. Upstream exposes a runtime channel
+ * (`channelManifest.ts`) together with Discord route inspection, Slack tap
+ * configuration and WhatsApp linked-session readiness. Upstream exposes a runtime channel
  * registry (`src/channels/registry.ts`) that lists registered channel plugins
  * and their meta; Neon's version is intentionally narrower and safer: it never
- * loads a transport, never logs in, and never sends. Discord and WhatsApp carry
- * real configured posture; every other platform is a gated inventory entry.
+ * loads a transport, never logs in, and never sends. Discord, Slack and WhatsApp
+ * carry real configured posture; every other platform is a gated inventory entry.
  *
  * This is the single inventory consumed by the `channel-registry` CLI, the
  * `/api/neon-channels` endpoint, the Doctor channel-manifest check, and the
@@ -27,6 +27,8 @@ import {
   type TNeonGatewayChannelAuthState
 } from "../gateway/routeInspection.js";
 import type { TNeonDiscordRouteProbeState } from "../gateway/discordRouteProbe.js";
+import { resolveNeonSlackTapConfig } from "../gateway/slackTapConfig.js";
+import { redactText } from "../harness/redaction.js";
 import { inspectNeonWhatsAppAuthState } from "./whatsappAuth.js";
 
 /** Overall registry posture across enabled live channels. */
@@ -85,6 +87,7 @@ export async function createNeonChannelRegistrySnapshot(
   });
   const discordAuth = routeInspection.authStatus.find((auth) => auth.channel === "discord");
   const whatsappRuntime = await buildWhatsAppRuntime(env);
+  const slackRuntime = buildSlackRuntime(env);
   const entries = listNeonChannelManifests().map((manifest): INeonChannelRegistryEntry => {
     if (manifest.id === "discord") {
       return {
@@ -98,6 +101,9 @@ export async function createNeonChannelRegistrySnapshot(
     if (manifest.id === "whatsapp") {
       return { manifest, runtime: whatsappRuntime };
     }
+    if (manifest.id === "slack") {
+      return { manifest, runtime: slackRuntime };
+    }
 
     return {
       manifest,
@@ -110,7 +116,8 @@ export async function createNeonChannelRegistrySnapshot(
     projectRoot,
     state: resolveRegistryState(
       discordAuth?.state ?? "needs-config",
-      whatsappRuntime.authState
+      whatsappRuntime.authState,
+      slackRuntime.authState
     ),
     totals: buildTotals(),
     entries,
@@ -183,6 +190,42 @@ async function buildWhatsAppRuntime(
       };
 }
 
+/**
+ * Slack posture from the same resolver the `slack-tap` command uses, so the
+ * registry calls the tap ready exactly when it would start. Only the resolver's
+ * error text is kept; it names env keys, never their values.
+ */
+function buildSlackRuntime(env: Readonly<Record<string, string | undefined>>): INeonChannelRuntimeStatus {
+  if (!env["NEON_SLACK_BOT_TOKEN"]?.trim() && !env["NEON_SLACK_APP_TOKEN"]?.trim()) {
+    return {
+      liveStatus: "live",
+      delivery: "suppressed",
+      inbound: "disabled",
+      notes: ["Live Socket Mode tap is available but not configured."]
+    };
+  }
+  try {
+    const config = resolveNeonSlackTapConfig(env);
+    return {
+      liveStatus: "live",
+      delivery: "suppressed",
+      inbound: "live-tap",
+      authState: "ready",
+      notes: [
+        `Socket Mode tap configured for ${config.allowedChannelIds.length} channel(s) and ${config.allowedUserIds.length} sender(s); replies only when the canary is armed.`
+      ]
+    };
+  } catch (error) {
+    return {
+      liveStatus: "live",
+      delivery: "suppressed",
+      inbound: "disabled",
+      authState: "needs-config",
+      notes: [redactText(error instanceof Error ? error.message : "Slack tap configuration is invalid.")]
+    };
+  }
+}
+
 function buildDiscordRuntime(
   authState: TNeonGatewayChannelAuthState,
   probeState: TNeonDiscordRouteProbeState
@@ -210,13 +253,14 @@ function buildGatedRuntime(manifest: INeonChannelManifest): INeonChannelRuntimeS
 
 function resolveRegistryState(
   discordAuth: TNeonGatewayChannelAuthState,
-  whatsappAuth: TNeonGatewayChannelAuthState | undefined
+  whatsappAuth: TNeonGatewayChannelAuthState | undefined,
+  slackAuth: TNeonGatewayChannelAuthState | undefined
 ): TNeonChannelRegistryState {
   if (discordAuth === "unsafe" || whatsappAuth === "unsafe") {
     return "unsafe";
   }
 
-  if (discordAuth === "needs-config" || whatsappAuth === "needs-config") {
+  if (discordAuth === "needs-config" || whatsappAuth === "needs-config" || slackAuth === "needs-config") {
     return "needs-config";
   }
 

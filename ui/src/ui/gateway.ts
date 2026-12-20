@@ -108,6 +108,10 @@ export const NEON_ENDPOINTS = {
   onboarding: "/api/neon-onboarding",
   sites: "/api/neon-sites",
   siteAnalytics: "/api/neon-sites/analytics",
+  usage: "/api/neon-usage",
+  approvals: "/api/neon-approvals",
+  devices: "/api/neon-nodes/devices",
+  logs: "/api/neon-logs",
 } as const;
 
 export class NeonControlClient {
@@ -207,6 +211,23 @@ export class NeonControlClient {
   }
   sites<T>(opts?: FetchOptions) {
     return this.get<T>(NEON_ENDPOINTS.sites, opts);
+  }
+  usage<T>(opts?: FetchOptions) {
+    return this.get<T>(NEON_ENDPOINTS.usage, opts);
+  }
+  approvals<T>(opts?: FetchOptions) {
+    return this.get<T>(NEON_ENDPOINTS.approvals, opts);
+  }
+  devices<T>(opts?: FetchOptions) {
+    return this.get<T>(NEON_ENDPOINTS.devices, opts);
+  }
+  // Without a service: the source catalog. With one: that source's tail.
+  logs<T>(opts?: FetchOptions & { service?: string; lines?: number }) {
+    const params = new URLSearchParams();
+    if (opts?.service) params.set("service", opts.service);
+    if (opts?.lines) params.set("lines", String(opts.lines));
+    const query = params.toString();
+    return this.get<T>(`${NEON_ENDPOINTS.logs}${query ? `?${query}` : ""}`, opts);
   }
   siteAnalytics<T>(property: string, days: number, opts?: FetchOptions) {
     const params = new URLSearchParams({ property, days: String(days) });

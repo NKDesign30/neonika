@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { access, appendFile, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch as readArch, homedir, platform as readPlatform, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
 
 import {
@@ -312,7 +313,10 @@ interface IResolvedServiceContext {
   readonly paths: INeonNodeRunnerServicePaths;
 }
 
-const runnerServiceLabel = "com.neon.core.node-runner";
+/** launchd label of the node runner LaunchAgent; on other platforms the runner is started by hand. */
+export const NEON_NODE_RUNNER_SERVICE_LABEL = "com.neon.core.node-runner";
+/** cli.js of the running install: what a node runner LaunchAgent of this install starts. */
+const thisInstallCliPath = fileURLToPath(new URL("../cli.js", import.meta.url));
 const defaultGatewayUrl = "http://127.0.0.1:8797";
 const maxLogBytesDefault = 8192;
 const serviceCommandPipeIdleMs = 100;
@@ -335,7 +339,7 @@ export function resolveNeonNodeRunnerServicePaths(
   return {
     projectRoot: resolvedProjectRoot,
     cliPath: join(resolvedProjectRoot, "dist", "src", "cli.js"),
-    launchAgentPath: join(home, "Library", "LaunchAgents", `${runnerServiceLabel}.plist`),
+    launchAgentPath: join(home, "Library", "LaunchAgents", `${NEON_NODE_RUNNER_SERVICE_LABEL}.plist`),
     envPath: join(stateRoot, "node-runner.env"),
     logPath: join(stateRoot, "node-runner-service.log"),
     errorLogPath: join(stateRoot, "node-runner-service.error.log"),
@@ -343,6 +347,51 @@ export function resolveNeonNodeRunnerServicePaths(
     actionApprovalPath: join(stateRoot, serviceActionApprovalFile),
     actionExecutionPath: join(stateRoot, serviceActionExecutionFile)
   };
+}
+
+/** The node runner LaunchAgent as installed: its label and the files launchd writes its output to. */
+export interface INeonNodeRunnerInstalledService {
+  readonly label: string;
+  readonly logPath: string;
+  readonly errorLogPath: string;
+}
+
+/**
+ * The installed node runner LaunchAgent, read from its plist, when it starts
+ * this install's cli.js. The label is fixed, so another checkout's runner on
+ * the same Mac (a second install, a private runtime) can sit under it; that
+ * one is not this install's to audit or to tail.
+ */
+export async function readNeonNodeRunnerInstalledService(
+  options: { readonly homeDir?: string; readonly cliPath?: string } = {}
+): Promise<INeonNodeRunnerInstalledService | undefined> {
+  const launchAgentPath = join(
+    options.homeDir ?? homedir(),
+    "Library",
+    "LaunchAgents",
+    `${NEON_NODE_RUNNER_SERVICE_LABEL}.plist`
+  );
+  const plist = await readInstalledLaunchAgentPlist(launchAgentPath);
+  if (plist === undefined || !plist.includes(escapeXml(options.cliPath ?? thisInstallCliPath))) {
+    return undefined;
+  }
+  const logPath = readPlistString(plist, "StandardOutPath");
+  const errorLogPath = readPlistString(plist, "StandardErrorPath");
+  return logPath && errorLogPath ? { label: NEON_NODE_RUNNER_SERVICE_LABEL, logPath, errorLogPath } : undefined;
+}
+
+function readPlistString(plist: string, key: string): string | undefined {
+  const match = new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`, "u").exec(plist);
+  return match?.[1] ? unescapeXml(match[1]) : undefined;
+}
+
+function unescapeXml(value: string): string {
+  return value
+    .replaceAll("&apos;", "'")
+    .replaceAll("&quot;", "\"")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&amp;", "&");
 }
 
 export async function createNeonNodeRunnerServiceSnapshot(
@@ -378,7 +427,7 @@ export async function createNeonNodeRunnerServiceSnapshot(
   return {
     state: blockers.length === 0 ? "ready" : "blocked",
     generatedAt: context.generatedAt,
-    label: runnerServiceLabel,
+    label: NEON_NODE_RUNNER_SERVICE_LABEL,
     manager: context.platform === "darwin" ? "launchd" : "manual",
     platform: context.platform,
     arch: context.arch,
@@ -415,7 +464,7 @@ export function renderNeonNodeRunnerServicePlist(
     "<plist version=\"1.0\">",
     "<dict>",
     "  <key>Label</key>",
-    `  <string>${escapeXml(runnerServiceLabel)}</string>`,
+    `  <string>${escapeXml(NEON_NODE_RUNNER_SERVICE_LABEL)}</string>`,
     "  <key>ProgramArguments</key>",
     "  <array>",
     "    <string>/bin/zsh</string>",
@@ -1655,7 +1704,7 @@ function createServiceBlockers(params: {
 }
 
 function createServiceCommands(context: IResolvedServiceContext): readonly INeonNodeRunnerServiceCommand[] {
-  const launchTarget = `gui/${context.userId}/${runnerServiceLabel}`;
+  const launchTarget = `gui/${context.userId}/${NEON_NODE_RUNNER_SERVICE_LABEL}`;
 
   return [
     {

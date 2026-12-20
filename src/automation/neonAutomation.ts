@@ -1,4 +1,4 @@
-import { isNeonCronScheduleDue, parseNeonCronSchedule } from "./cronSchedule.js";
+import { parseNeonCronSchedule } from "./cronSchedule.js";
 
 export type TNeonAutomationState = "ready";
 export type TNeonAutomationEntryState = "disabled" | "ready";
@@ -29,9 +29,13 @@ export interface INeonAutomationJob {
   readonly state: TNeonAutomationEntryState;
   readonly policy: TNeonAutomationEntryPolicy;
   readonly schedule: string;
+  /** IANA zone the schedule is read in; absent means UTC. */
+  readonly timeZone?: string;
   readonly intervalMinutes?: number;
   readonly lastRunAt?: string;
   readonly nextRunAt?: string;
+  /** After failed runs: nothing runs before this instant. */
+  readonly backoffUntil?: string;
   readonly source: string;
   readonly summary: string;
 }
@@ -231,7 +235,9 @@ export function renderNeonAutomationCronListReport(snapshot: INeonAutomationSnap
       `- ${job.id} [${job.state}]`,
       `policy=${job.policy}`,
       `schedule=${job.schedule}${job.intervalMinutes !== undefined ? `(${job.intervalMinutes}m)` : ""}`,
+      ...(job.timeZone ? [`tz=${job.timeZone}`] : []),
       `next=${job.nextRunAt ?? "none"}`,
+      ...(job.backoffUntil ? [`backoff-until=${job.backoffUntil}`] : []),
       `last=${job.lastRunAt ?? "none"}`,
       `source=${job.source}`
     ].join(" ")
@@ -264,7 +270,9 @@ export function renderNeonAutomationCronJobReport(
     `Label: ${job.label}`,
     `State: ${job.state} / policy=${job.policy}`,
     `Schedule: ${job.schedule}${job.intervalMinutes !== undefined ? ` (${job.intervalMinutes}m)` : ""}`,
+    ...(job.timeZone ? [`Time zone: ${job.timeZone}`] : []),
     `Next run: ${job.nextRunAt ?? "none"}`,
+    ...(job.backoffUntil ? [`Backoff until: ${job.backoffUntil}`] : []),
     `Last run: ${job.lastRunAt ?? "none"}`,
     `Source: ${job.source}`,
     `Summary: ${job.summary}`
@@ -525,12 +533,15 @@ function isCronJobDue(job: INeonAutomationJob, evaluatedAt: Date): boolean {
   if (job.schedule === "manual-only") {
     return false;
   }
-  // Real 5-field cron expressions evaluate due-ness from the expression + last
-  // run (UTC). every-<N>m and any other schedule keep the existing precomputed
-  // nextRunAt path unchanged.
-  if (parseNeonCronSchedule(job.schedule).kind === "cron") {
-    const lastRunMs = job.lastRunAt ? parseIsoDate(job.lastRunAt)?.getTime() : undefined;
-    return isNeonCronScheduleDue(job.schedule, evaluatedAt.getTime(), lastRunMs);
+  const backoffUntil = job.backoffUntil ? parseIsoDate(job.backoffUntil) : undefined;
+  if (backoffUntil && backoffUntil.getTime() > evaluatedAt.getTime()) {
+    return false;
+  }
+  // Zone-less 5-field cron expressions (jobs from before zones existed) wait for a
+  // seed. Every schedule then runs on its precomputed nextRunAt, which already is
+  // the latest missed window (or the next one, when that window is too old).
+  if (job.timeZone === undefined && job.lastRunAt === undefined && parseNeonCronSchedule(job.schedule).kind === "cron") {
+    return false;
   }
   const nextRunAt = job.nextRunAt ? parseIsoDate(job.nextRunAt) : undefined;
   return nextRunAt !== undefined && nextRunAt.getTime() <= evaluatedAt.getTime();

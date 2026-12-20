@@ -1,7 +1,23 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { access } from "node:fs/promises";
+import { relative } from "node:path";
 
 import type { INeonAutomationJob } from "../automation/neonAutomation.js";
+import {
+  readNeonCronJobHealth,
+  selectNeonCronJobHealth,
+  type INeonCronJobHealth
+} from "../automation/cronJobHealth.js";
+import { parseNeonCronSchedule, type TNeonCronSchedule } from "../automation/cronSchedule.js";
+import {
+  projectNeonCronStoreJobs,
+  readNeonCronStoreEvents,
+  type INeonCronStoreJob
+} from "../automation/cronStore.js";
 import { createNeonCronStoreAutomationSnapshot } from "../automation/cronStoreSnapshot.js";
+import type { INeonHeartbeatActiveHours } from "../automation/heartbeatActiveHours.js";
 import {
   resolveNeonCronTimerGate,
   type INeonCronTimerGate
@@ -21,6 +37,12 @@ import {
   resolveNeonScheduledAgentExecutionGate,
   type INeonScheduledAgentExecutionGate
 } from "../automation/scheduledAgentExecution.js";
+import {
+  isNeonScheduledTurnProposalAwaitingOwner,
+  openNeonScheduledTurnProposalStore,
+  type INeonScheduledTurnProposal
+} from "../automation/scheduledTurnProposals.js";
+import { redactNeonOperatorText } from "./operatorText.js";
 
 /**
  * Read-only Mission-Control panel for the cron daemon tick driver
@@ -36,24 +58,65 @@ import {
  * never arms the gate, runs a tick, or writes anything. The panel renderer is
  * pure over that snapshot and contains no fabricated data; when no snapshot is
  * supplied the dashboard renders an explicit "not loaded" empty state.
+ *
+ * Each job also carries its scheduled-turn fields and run state for the
+ * Mission Control cron view. Free text (label, prompt, failure reason) goes
+ * through the operator view redaction first, and the prompt only as a short
+ * preview: the browser never receives the prompt itself or the owner id.
  */
 export interface INeonCronDaemonStatusJob {
   readonly id: string;
+  /** Redacted operator-facing name. */
+  readonly label?: string;
   readonly schedule: string;
+  readonly scheduleKind: TNeonCronSchedule["kind"];
+  /** Instant of a one-shot `at:` job. */
+  readonly oneShotAt?: string;
+  /** IANA zone the schedule is read in; absent means UTC. */
+  readonly timeZone?: string;
   readonly intervalMinutes?: number;
   readonly state: INeonAutomationJob["state"];
   readonly nextRunAt?: string;
   readonly lastEmittedWindow?: string;
+  /** Redacted, whitespace-folded start of the job's prompt. */
+  readonly promptPreview?: string;
+  readonly agentId?: string;
+  /** Wall-clock window in `timeZone`. */
+  readonly activeHours?: INeonHeartbeatActiveHours;
+  readonly quiet: boolean;
+  /** Failed turns in a row of the current job definition. */
+  readonly failures: number;
+  readonly backoffUntil?: string;
+  /** Set when the failure streak paused the job. */
+  readonly pausedAt?: string;
+  /** Redacted reason of the latest failure. */
+  readonly lastFailure?: string;
+}
+
+/** An agent's schedule proposal still waiting for the owner's click; the prompt only as a preview. */
+export interface INeonCronDaemonStatusProposal {
+  readonly id: string;
+  readonly label: string;
+  readonly promptPreview: string;
+  /** Agent of the run that showed the card; absent before the card. */
+  readonly agentId?: string;
+  readonly schedule: string;
+  readonly timeZone: string;
+  readonly proposedAt: string;
 }
 
 export interface INeonCronDaemonStatusSnapshot {
   readonly generatedAt: string;
   readonly gate: INeonCronTimerGate;
   readonly executionGate: INeonScheduledAgentExecutionGate;
+  /** Relative to the project root: the browser gets no host path. */
   readonly cursorPath: string;
   readonly cursorPresent: boolean;
+  /** `unreadable` when the cron store or the proposals could not be read; jobs and proposals are then empty. */
+  readonly storeState: "ready" | "unreadable";
   readonly cursor: INeonCronDaemonCursor;
   readonly jobs: readonly INeonCronDaemonStatusJob[];
+  readonly proposals: readonly INeonCronDaemonStatusProposal[];
   readonly daemon?: INeonCronDaemonLiveState;
   readonly daemonStale: boolean;
   readonly safety: {
@@ -68,6 +131,10 @@ export interface ICreateNeonCronDaemonStatusSnapshotOptions {
   readonly now?: () => Date;
 }
 
+const labelLimit = 80;
+const promptPreviewLimit = 140;
+const lastFailureLimit = 240;
+
 export async function createNeonCronDaemonStatusSnapshot(
   projectRoot: string,
   options: ICreateNeonCronDaemonStatusSnapshotOptions = {}
@@ -77,35 +144,39 @@ export async function createNeonCronDaemonStatusSnapshot(
   const executionGate = resolveNeonScheduledAgentExecutionGate(options.env ?? process.env);
   const cursorPath = resolveNeonCronDaemonCursorPath(projectRoot);
   const livePath = resolveNeonCronDaemonLivePath(projectRoot);
-  const [cursorPresent, cursor, daemon] = await Promise.all([
+  const [cursorPresent, cursor, daemon, store, health] = await Promise.all([
     fileExists(cursorPath),
     readNeonCronDaemonCursor(cursorPath),
-    readNeonCronDaemonLiveState(livePath)
+    readNeonCronDaemonLiveState(livePath),
+    readStoreAndProposals(projectRoot),
+    readNeonCronJobHealth(projectRoot)
   ]);
   const daemonStale = daemon ? isNeonCronDaemonStale(daemon, now.getTime()) : false;
+  const storeJobs = store?.jobs ?? [];
   const automation = await createNeonCronStoreAutomationSnapshot(projectRoot, {
     generatedAt: now,
-    lastRunAtByJobId: cursor.emitted
+    lastRunAtByJobId: cursor.emitted,
+    storeJobs,
+    health
   });
+  const storeJobsById = new Map(storeJobs.map((job) => [job.id, job]));
   const jobs: INeonCronDaemonStatusJob[] = automation.jobs
     .filter((job) => job.kind === "cron")
-    .map((job) => ({
-      id: job.id,
-      schedule: job.schedule,
-      ...(job.intervalMinutes !== undefined ? { intervalMinutes: job.intervalMinutes } : {}),
-      state: job.state,
-      ...(job.nextRunAt ? { nextRunAt: job.nextRunAt } : {}),
-      ...(cursor.emitted[job.id] ? { lastEmittedWindow: cursor.emitted[job.id] } : {})
-    }));
+    .map((job) => projectCronStatusJob(job, storeJobsById.get(job.id), health, cursor.emitted[job.id]));
+  const proposals = (store?.proposals ?? [])
+    .filter((proposal) => isNeonScheduledTurnProposalAwaitingOwner(proposal, now.getTime()))
+    .map(projectCronStatusProposal);
 
   return {
     generatedAt: now.toISOString(),
     gate,
     executionGate,
-    cursorPath,
+    cursorPath: relative(projectRoot, cursorPath),
     cursorPresent,
+    storeState: store ? "ready" : "unreadable",
     cursor,
     jobs,
+    proposals,
     ...(daemon ? { daemon } : {}),
     daemonStale,
     safety: {
@@ -113,6 +184,67 @@ export async function createNeonCronDaemonStatusSnapshot(
       outboundSent: (daemon?.deliveredRunsTotal ?? 0) > 0,
       wroteLiveRun: (daemon?.executedRunsTotal ?? 0) > 0
     }
+  };
+}
+
+// A store this process cannot read (a directory in its place, no permission)
+// must not take /api/neon-cron or the Mission Control index down with it.
+async function readStoreAndProposals(projectRoot: string): Promise<
+  { readonly jobs: readonly INeonCronStoreJob[]; readonly proposals: readonly INeonScheduledTurnProposal[] } | undefined
+> {
+  try {
+    return {
+      jobs: projectNeonCronStoreJobs(await readNeonCronStoreEvents(projectRoot)),
+      proposals: openNeonScheduledTurnProposalStore(projectRoot).list()
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function projectCronStatusJob(
+  job: INeonAutomationJob,
+  stored: INeonCronStoreJob | undefined,
+  health: INeonCronJobHealth,
+  lastEmittedWindow: string | undefined
+): INeonCronDaemonStatusJob {
+  const parsed = parseNeonCronSchedule(job.schedule);
+  const entry = stored ? selectNeonCronJobHealth(health, stored) : undefined;
+  const label = job.label.trim();
+
+  return {
+    id: job.id,
+    ...(label ? { label: redactNeonOperatorText(label, labelLimit) } : {}),
+    schedule: job.schedule,
+    scheduleKind: parsed.kind,
+    ...(parsed.kind === "at" ? { oneShotAt: new Date(parsed.atMs).toISOString() } : {}),
+    ...(job.timeZone ? { timeZone: job.timeZone } : {}),
+    ...(job.intervalMinutes !== undefined ? { intervalMinutes: job.intervalMinutes } : {}),
+    state: job.state,
+    ...(job.nextRunAt ? { nextRunAt: job.nextRunAt } : {}),
+    ...(lastEmittedWindow ? { lastEmittedWindow } : {}),
+    ...(stored?.prompt
+      ? { promptPreview: redactNeonOperatorText(stored.prompt.replace(/\s+/gu, " "), promptPreviewLimit) }
+      : {}),
+    ...(stored?.agentId ? { agentId: stored.agentId } : {}),
+    ...(stored?.activeHours ? { activeHours: { start: stored.activeHours.start, end: stored.activeHours.end } } : {}),
+    quiet: stored?.quiet === true,
+    failures: entry?.consecutiveFailures ?? 0,
+    ...(job.backoffUntil ? { backoffUntil: job.backoffUntil } : {}),
+    ...(entry?.autoDisabledAt ? { pausedAt: entry.autoDisabledAt } : {}),
+    ...(entry?.lastFailure ? { lastFailure: redactNeonOperatorText(entry.lastFailure, lastFailureLimit) } : {})
+  };
+}
+
+function projectCronStatusProposal(proposal: INeonScheduledTurnProposal): INeonCronDaemonStatusProposal {
+  return {
+    id: proposal.id,
+    label: redactNeonOperatorText(proposal.label, labelLimit),
+    promptPreview: redactNeonOperatorText(proposal.prompt.replace(/\s+/gu, " "), promptPreviewLimit),
+    ...(proposal.claim ? { agentId: proposal.claim.agentId } : {}),
+    schedule: proposal.schedule,
+    timeZone: proposal.timeZone,
+    proposedAt: proposal.createdAt
   };
 }
 
@@ -126,6 +258,7 @@ export function renderNeonCronDaemonStatusReport(snapshot: INeonCronDaemonStatus
     `Agent execution: ${snapshot.executionGate.enabled ? "armed" : "disabled"} (${snapshot.executionGate.reason}, env ${snapshot.executionGate.envKey})`,
     daemonLine,
     `Cursor: ${snapshot.cursorPresent ? `present @ ${snapshot.cursorPath} (tick #${snapshot.cursor.ticks}${snapshot.cursor.lastTickAt ? `, last ${snapshot.cursor.lastTickAt}` : ""})` : `absent @ ${snapshot.cursorPath} (never ticked)`}`,
+    ...(snapshot.storeState === "unreadable" ? ["Cron store: unreadable (state/cron); jobs and proposals are not listed"] : []),
     `Evidence: agentExecuted=${snapshot.safety.agentExecuted} outboundSent=${snapshot.safety.outboundSent} wroteLiveRun=${snapshot.safety.wroteLiveRun} (latest store keeps one terminal record per window)`,
     "Cron jobs:"
   ];

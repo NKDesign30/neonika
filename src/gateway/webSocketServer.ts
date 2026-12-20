@@ -35,6 +35,7 @@ import {
   type INeonUnauthorizedFloodGuard
 } from "./unauthorizedFloodGuard.js";
 import { resolveNeonGatewayConnectAuth } from "./connectAuth.js";
+import { resolveNeonGatewayHostPolicy } from "./hostAllowlist.js";
 import {
   createNeonAuthRateLimiter,
   resolveNeonAuthRateLimitConfig,
@@ -154,6 +155,8 @@ export function attachNeonGatewayWebSocketServer(
 
   // Read the configured browser-CSRF allowlist once (process-stable env).
   const allowedOrigins = resolveNeonGatewayAllowedOrigins();
+  // Same Host allowlist as the HTTP routes (DNS rebinding).
+  const hostPolicy = resolveNeonGatewayHostPolicy();
 
   // Pre-auth connection budget: cap simultaneous un-connected upgrades per IP
   // (handshake-flood DoS hardening). Always on; the high default never trips
@@ -168,7 +171,7 @@ export function attachNeonGatewayWebSocketServer(
   const handleUpgrade = (request: IncomingMessage, socket: Socket, head: Buffer): void => {
     const requestUrl = createUpgradeUrl(request);
 
-    if (!requestUrl || requestUrl.pathname !== NEON_GATEWAY_WS_PATH) {
+    if (!requestUrl || requestUrl.pathname !== NEON_GATEWAY_WS_PATH || !hostPolicy.allows(request.headers.host)) {
       socket.destroy();
       return;
     }

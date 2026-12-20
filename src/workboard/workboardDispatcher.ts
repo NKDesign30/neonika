@@ -1,5 +1,5 @@
 import { redactText } from "../harness/redaction.js";
-import type { ICodexHarness, THarnessRunMode, TNeonChannel } from "../harness/types.js";
+import { isNeonChannel, type ICodexHarness, type THarnessRunMode, type TNeonChannel } from "../harness/types.js";
 import { resolveNeonAgentAttachment, type INeonAgentProfile } from "../agents/registry.js";
 import { runNeonGatewayShadow } from "../gateway/shadowGateway.js";
 import { writeNeonGatewayRun } from "../gateway/runStore.js";
@@ -21,7 +21,6 @@ const DEFAULT_OWNER_ID = "workboard-autopilot";
 const DEFAULT_TTL_SECONDS = 30 * 60;
 const DEFAULT_MAX_CARDS = 1;
 const DEFAULT_MAX_RECORDS = 2000;
-const neonChannels: readonly TNeonChannel[] = ["discord", "telegram", "whatsapp", "webchat", "cli", "device"];
 
 export type TNeonWorkboardAutoDispatchState = "empty" | "processed";
 export type TNeonWorkboardAutoDispatchItemState = "completed" | "blocked" | "claim-skipped";
@@ -405,8 +404,8 @@ function resolveGatewayChannel(card: INeonWorkboardCard): TNeonChannel {
     return "discord";
   }
 
-  if (source?.channel && (neonChannels as readonly string[]).includes(source.channel)) {
-    return source.channel as TNeonChannel;
+  if (isNeonChannel(source?.channel)) {
+    return source.channel;
   }
 
   return "cli";

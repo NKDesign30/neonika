@@ -20,6 +20,7 @@ repository's MIT license.
 | --- | --- |
 | `ui/src/ui/views/sites.ts` | Sites reach and analytics view |
 | `ui/src/ui/views/workboard.ts` | Workboard pagination and replay detail |
+| `src/gateway/neonSites.ts` | Public-safe Sites projection |
 | `ui/src/ui/components/run-detail.ts` | Shared terminal-run detail overlay |
 | `ui/src/ui/components/run-detail.test.ts` | Run-detail tests |
 | `ui/src/styles/app.css` | Workboard detail overlay styles |
@@ -27,25 +28,98 @@ repository's MIT license.
 
 ## NK Design Neon Runtime
 
-The Memory, live-indexer and redaction hardening below was adapted from NK Design's
-first-party Neon runtime for Neonika. Copyright (c) NK Design; included with
-owner permission under this repository's MIT license.
+The Memory, live-indexer, redaction, run stall watchdog, Doctor service audit,
+Slack channel, scheduled-turn cron, schedule proposal and Mission Control operator view work below
+was adapted from NK Design's first-party Neon runtime for Neonika. Copyright (c)
+NK Design; included with owner permission under this repository's MIT license.
 
 | Neonika file | Adapted surface |
 | --- | --- |
 | `src/indexer/memoryIndexActivity.ts` | Redacted live-indexer activity snapshots |
-| `src/harness/redaction.ts` | Vendor token, PEM and linear redaction rules |
+| `src/harness/redaction.ts` | Vendor token, PEM and linear redaction rules; bounded snapshot tail |
+| `src/channels/slackInbound.ts` | Slack event parsing and default-deny admission |
+| `src/channels/slackChannelDispatch.ts` | Slack run dispatch and exactly-once reply |
+| `src/gateway/slackOutboundGate.ts` | Slack reply gate on the persisted canary arming |
+| `src/gateway/slackReplyFormat.ts` | Markdown to Slack mrkdwn |
+| `src/gateway/slackSocketMode.ts` | Socket Mode client with acknowledgement and backoff |
+| `src/gateway/slackTap.ts` | Slack tap event handler and process wiring |
+| `src/gateway/slackTapConfig.ts` | Slack tap configuration from the environment |
+| `src/gateway/slackWebApi.ts` | Slack Web API calls for identity, socket URL and replies |
 | `src/indexer/summaryQualityCli.ts` | Callable summary-quality entry point |
+| `src/doctor/serviceAudit.ts` | Read-only service audit snapshot and Doctor row |
+| `src/doctor/serviceAuditRuntime.ts` | Crash-loop and restart-rate verdict rules |
+| `src/doctor/serviceAuditLaunchd.ts` | launchd job inspection |
+| `src/doctor/serviceAuditSystemd.ts` | systemd user-unit inspection |
 | `src/memory/memoryMaintenanceGate.ts` | Shared maintenance safety gate |
 | `src/memory/neonMemoryDbOpen.ts` | SQLite open policy |
 | `src/memory/neonMemoryEmbeddingBackfill.ts` | Gated embedding backfill |
 | `src/memory/neonMemoryRecallTelemetry.ts` | Recall-gap telemetry |
+| `src/automation/cronSchedule.ts` | IANA wall-clock cron slots across DST changes; latest due window with a 24 h catch-up bound |
+| `src/automation/cronStore.ts` | Scheduled-turn job fields: zone, one-shot time, prompt, agent, active hours, quiet flag, owner |
+| `src/automation/cronJobHealth.ts` | Scheduled-turn failure backoff, auto-disable and owner notice |
+| `src/automation/cronDaemonService.ts` | Failure bookkeeping and owner notice per daemon tick |
+| `src/automation/cronRunExecutor.ts` | `NO_REPLY` instruction and per-window outcomes of cron turns |
+| `src/automation/scheduledAgentExecution.ts` | Silent `NO_REPLY` turns and unconfirmed posts that are never sent again |
+| `src/gateway/deliveryReceiptStore.ts` | `retryUncertain` option for unconfirmed delivery attempts |
+| `src/automation/scheduledTurnDescribe.ts` | German schedule sentences and the minimum gap of a cron expression |
+| `src/automation/scheduledTurnMarker.ts` | Schedule proposal marker instruction and parser |
+| `src/automation/scheduledTurnProposals.ts` | Inert agent schedule proposals, their limits and `cron-propose` |
+| `src/gateway/scheduledTurnCards.ts` | Owner-only Discord card that activates or dismisses a proposal |
+| `src/gateway/scheduledTurnCardsSmoke.ts` | Schedule card smoke through the Discord tap |
+| `src/gateway/canaryReplyLoop.ts` | Schedule card as the one reply message |
+| `src/doctor/scheduledTurnsCheck.ts` | Doctor row for active, proposed, disabled and failing scheduled turns |
+| `src/automation/scheduledAgentExecution.ts` | Scheduled runs kept out of the chat context unless posted |
+| `src/gateway/runStallWatchdog.ts` | Run stall watchdog with one recovery turn |
+| `src/gateway/runStallWatchdogSmoke.ts` | Stall watchdog smoke through the Discord tap |
+| `src/gateway/discordProgressCard.ts` | Elapsed minutes and stall notices on the progress card |
+| `src/harness/codexAppServerHarness.ts` | Thread and turn scoping, turn-state and activity reporting |
+| `src/harness/threadRun.ts` | Turn id on projected errors |
+| `src/harness/types.ts` | Harness turn-state and activity callbacks |
+| `src/gateway/hostAllowlist.ts` | Gateway Host allowlist against DNS rebinding |
+| `src/text/fileTail.ts` | Bounded tail read of regular files |
+| `src/missionControl/operatorKeyValues.ts` | Fail-closed credential key/value scan for operator views |
+| `src/missionControl/operatorText.ts` | Operator view redaction |
+| `src/missionControl/operatorRoutes.ts` | Loopback-only operator view routes |
+| `src/missionControl/approvalInbox.ts` | Read-only approval inbox over delivery, runner-service, node-action and plan stores |
+| `src/missionControl/logTail.ts` | Runtime and node-runner log tail with stale detection |
+| `src/missionControl/logSourceServices.ts` | Log source service states from the service audit |
+| `src/missionControl/cronDaemonStatusPanel.ts` | Scheduled-turn fields and run state per job on `/api/neon-cron`, prompts only as redacted previews |
+| `src/nodes/neonNodeDeviceOverview.ts` | Device and pairing overview with bounded poll tail |
+| `src/nodes/neonNodeDeviceSessions.ts` | Device session authority reader |
+| `ui/src/ui/views/approvals.ts` | Approvals view |
+| `ui/src/ui/views/devices.ts` | Devices view |
+| `ui/src/ui/views/logs.ts` | Log tail view |
+| `ui/src/ui/views/usage.ts` | Usage view with token breakdowns |
+| `ui/src/ui/views/cron.ts` | Cron view with zone, local next run, prompt preview, agent, active hours, quiet flag, failures, pause and proposals |
+| `ui/src/ui/format.ts` | Locale-aware number, date and relative time formatting |
+| `ui/src/i18n/lib/translate.ts` | Fallback and plural translation helpers |
+| `ui/src/i18n/locales/en.ts`, `ui/src/i18n/locales/de.ts` | Operator view and cron view strings |
+| `ui/src/styles/views.css` | Operator view styles |
 | `test/memory-index-activity.test.ts` | Memory activity coverage |
 | `test/memory-maintenance-gate.test.ts` | Maintenance gate coverage |
+| `test/cron-scheduled-turns.test.ts` | Scheduled-turn store, daemon and `cron-add` coverage |
+| `test/cron-scheduled-turn-safety.test.ts` | One run per window, `NO_REPLY`, backoff, auto-disable and uncertain delivery coverage |
+| `test/cron-zoned-schedule.test.ts` | Zoned cron slot coverage |
 | `test/neon-memory-db-open.test.ts` | SQLite policy coverage |
 | `test/neon-memory-embedding-backfill.test.ts` | Backfill coverage |
 | `test/redaction-linear-rules.test.ts` | Linear rule and backtracking coverage |
 | `test/redaction-vendor-tokens.test.ts` | Vendor token coverage |
+| `test/run-stall-watchdog.test.ts` | Stall watchdog coverage |
+| `test/app-server-harness.test.ts` | Turn scoping, turn-state and activity cases |
+| `test/discord-progress-card.test.ts` | Elapsed-minute and stall-notice cases |
+| `test/service-audit.test.ts` | Service audit coverage |
+| `test/fixtures/service-audit-fixtures.ts` | Neutral launchd and systemd fixtures |
+| `test/mission-control-operator-views.test.ts` | Operator view, host allowlist and log tail coverage |
+| `test/mission-control-operator-text.test.ts` | Operator redaction coverage |
+| `test/cron-daemon-status-panel.test.ts` | Cron status fields, run state and prompt redaction coverage |
+| `test/scheduled-turn-cards.test.ts` | Schedule card activation and dismissal coverage |
+| `test/scheduled-turn-proposals.test.ts` | Schedule proposal limits and marker coverage |
+| `test/scheduled-run-context.test.ts` | Scheduled runs in the chat context coverage |
+| `ui/src/ui/views/operator-views.test.ts` | Operator view rendering coverage |
+| `ui/src/ui/views/cron.test.ts` | Cron view rendering coverage |
+| `test/slack-channel-dispatch.test.ts` | Slack dispatch and reply format coverage |
+| `test/slack-inbound.test.ts` | Slack configuration, parsing and admission coverage |
+| `test/slack-tap.test.ts` | Socket Mode, Web API, tap and outbound gate coverage |
 | `test/summary-quality-cli.test.ts` | Summary CLI coverage |
 
 ## Matt Pocock Skills
@@ -129,11 +203,19 @@ the constant originated upstream.
 | `src/secrets/secretRefs.ts` | `src/config/redact-snapshot.secret-ref.ts` | shape-validation approach, rebuilt for `op://` strings |
 | `src/gateway/discordProgressCard.ts` | `src/channels/streaming.ts`, `src/agents/tool-display-config.ts` | progress-draft layout and tool display labels |
 | `src/gateway/discordRecoveryFlow.ts` | `extensions/discord/src/approval-handler.runtime.ts` | owner-bound expiring recovery card pattern |
+| `src/gateway/runStallWatchdog.ts` | `src/sessions/session-controller.watchdog-state.ts`, `src/auto-reply/reply/stalled-turn-recovery.ts` | warning after 2 min without progress, quiet tools tolerated for 15 min, single recovery run over the same session |
 | `src/gateway/discordShadowTap.ts` | `src/channels/status-reactions.ts` | terminal-safe status-reaction lifecycle |
 | `src/gateway/discordThreadWorkspace.ts` | `extensions/discord/src/monitor/thread-title.ts` | bounded thread-title heuristic |
 | `src/gateway/discordUiColors.ts` | `extensions/discord/src/ui-colors.ts`, `extensions/discord/src/approval-handler.runtime.ts` | shared accent, severity and expiry presentation |
 | `src/harness/threadRun.ts` | `src/agents/tool-display-config.ts` | bounded tool-detail extraction keys |
 | `src/harness/redaction.ts` | `src/logging/redact-patterns.ts` | `VENDOR_TOKEN_REDACT_PATTERNS` vendor token shapes, narrowed |
+| `src/automation/cronSchedule.ts` | `src/cron/active-hours.ts` | active hours compared on the wall clock of the job's IANA zone |
+| `src/automation/heartbeatActiveHours.ts` | `src/infra/heartbeat-active-hours.ts` | active-hours window with midnight wrap and a `24:00` end |
+| `src/automation/cronJobHealth.ts` | `src/cron/service/jobs-scheduling.ts`, `src/cron/service/auto-disable.ts` | error backoff and auto-disable after repeated failures |
+| `src/automation/scheduledAgentExecution.ts`, `src/automation/cronRunExecutor.ts` | `src/auto-reply/tokens.ts`, `src/cron/default-proactive-job.ts` | exact whole-reply `NO_REPLY` token and the instruction for unattended turns |
+| `src/automation/scheduledTurnProposals.ts`, `src/gateway/scheduledTurnCards.ts` | `src/agents/tools/cron-tool.ts`, `docs/automation/cron-jobs/how-it-works.md` | an agent proposes a job and the owner confirms its sentence before it exists |
+| `src/doctor/serviceAuditLaunchd.ts` | `src/daemon/launchctl-job.ts` | reading only the root fields of `launchctl print` |
+| `src/doctor/serviceAuditSystemd.ts` | `src/daemon/systemd-runtime.ts` | `systemctl show` property set for service runtime state |
 
 ### MIT License
 

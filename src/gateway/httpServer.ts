@@ -68,6 +68,9 @@ import {
   type INeonChatSendInput
 } from "./chatSend.js";
 import { createNeonDeliveryQueueSnapshot, recordNeonDeliveryApproval } from "./deliveryQueue.js";
+import { resolveNeonGatewayHostPolicy } from "./hostAllowlist.js";
+import { decideNeonGatewayPeerAccess } from "./peerAccess.js";
+import { resolveNeonOperatorViewResponse } from "../missionControl/operatorRoutes.js";
 import { authorizeNeonHttpMutation } from "./httpMutationAuth.js";
 import { createDryRunHarness } from "../harness/dryRunHarness.js";
 import {
@@ -127,7 +130,7 @@ import {
   parseNeonWorkboardRpcRequest,
   runNeonWorkboardGatewayMethod
 } from "../workboard/workboardGateway.js";
-import type { TNeonChannel } from "../harness/types.js";
+import { isNeonChannel, type TNeonChannel } from "../harness/types.js";
 import {
   attachNeonGatewayWebSocketServer,
   type INeonGatewayWebSocketServerHandle
@@ -252,7 +255,17 @@ export function createNeonGatewayHttpServer(options: INeonGatewayHttpServerOptio
   if (liveIndexDaemon.enabled) {
     void liveIndexDaemon.start();
   }
+  const hostPolicy = resolveNeonGatewayHostPolicy();
   const server = createServer((request, response) => {
+    if (!hostPolicy.allows(request.headers.host)) {
+      writeJson(response, 421, { error: "host-not-allowed" });
+      return;
+    }
+    const access = decideNeonGatewayPeerAccess(request, readRequestPathname(request));
+    if (!access.allowed) {
+      writeJson(response, access.statusCode, { error: access.error });
+      return;
+    }
     void handleGatewayRequest(options, runtime, liveIndexDaemon, request, response);
   });
   const webSocketHandle = attachNeonGatewayWebSocketServer(server, {
@@ -525,6 +538,12 @@ async function handleGatewayRequest(
   };
 
   try {
+    const operatorView = await resolveNeonOperatorViewResponse(context);
+    if (operatorView) {
+      writeJson(response, operatorView.statusCode, operatorView.payload);
+      return;
+    }
+
     if (requestUrl.pathname === "/api/neon-gateway/status") {
       await handleGatewayStatus(context);
       return;
@@ -2204,18 +2223,9 @@ function readBodyText(value: unknown, key: string): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-const NEON_CHAT_SEND_CHANNELS: readonly TNeonChannel[] = [
-  "discord",
-  "telegram",
-  "whatsapp",
-  "webchat",
-  "cli",
-  "device"
-];
-
 function readBodyChannel(value: unknown): TNeonChannel | undefined {
   const channel = readBodyText(value, "channel");
-  return NEON_CHAT_SEND_CHANNELS.find((known) => known === channel);
+  return isNeonChannel(channel) ? channel : undefined;
 }
 
 // Parses the chat-send JSON body. Returns undefined only for a non-object body
@@ -2263,6 +2273,15 @@ function parseNeonRunControlBody(value: unknown): INeonGatewayRunControlHttpRequ
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+// A URL that does not parse is no allowlisted route; the request handler answers it with 400.
+function readRequestPathname(request: IncomingMessage): string {
+  try {
+    return createRequestUrl(request)?.pathname ?? "";
+  } catch {
+    return "";
+  }
 }
 
 function createRequestUrl(request: IncomingMessage): URL | undefined {
@@ -2412,17 +2431,8 @@ async function handleNeonFlowPlan(context: IRouteContext): Promise<void> {
   writeJson(context.response, 200, planNeonFlowExecution(flow));
 }
 
-const neonContextChannelSet = new Set<TNeonChannel>([
-  "discord",
-  "telegram",
-  "whatsapp",
-  "webchat",
-  "cli",
-  "device"
-]);
-
 function isNeonContextChannel(value: string | undefined): value is TNeonChannel {
-  return value !== undefined && neonContextChannelSet.has(value as TNeonChannel);
+  return isNeonChannel(value);
 }
 
 async function handleNeonContextPack(context: IRouteContext): Promise<void> {

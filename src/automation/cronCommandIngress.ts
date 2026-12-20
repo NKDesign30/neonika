@@ -6,6 +6,7 @@ import {
   readNeonCronStoreEvents,
   renderNeonCronDeliveryPreview,
   renderNeonCronStoreJobs,
+  resolveNeonCronDefaultTimeZone,
   resolveNeonCronMutation,
   resolveNeonCronStoreGate,
   type INeonCronStoreEvent,
@@ -14,7 +15,6 @@ import {
   type TNeonCronJobMutation,
   type TNeonCronStoreAppendState
 } from "./cronStore.js";
-import { parseNeonCronSchedule } from "./cronSchedule.js";
 
 export type TNeonCronCommandState = "not-cron-command" | "rejected" | "listed" | "mutated" | "blocked";
 
@@ -106,19 +106,24 @@ export async function processNeonCronCommand(
     return createRejectedCronCommandResult(command, before, "Usage: /cron enable|disable|rm <id>");
   }
 
-  if (command.mutation === "add") {
-    const parsedSchedule = parseNeonCronSchedule(command.schedule ?? "");
-    if (parsedSchedule.kind === "invalid") {
-      return createRejectedCronCommandResult(command, before, parsedSchedule.reason);
-    }
+  const env = options.env ?? process.env;
+  // A job belongs to the owner identity linked during onboarding, whoever typed
+  // the command, and is read in the operator's zone, exactly as with cron-add.
+  const ownerId = command.mutation === "add" ? env["NEON_OWNER_ID"]?.trim() : undefined;
+  if (command.mutation === "add" && !ownerId) {
+    return createRejectedCronCommandResult(
+      command,
+      before,
+      "No owner identity is linked yet; run neonika onboard first."
+    );
   }
-
   const resolved = resolveNeonCronMutation(before, {
     id: command.id,
     mutation: command.mutation,
     atMs: (options.now?.() ?? new Date()).getTime(),
     ...(command.schedule ? { schedule: command.schedule } : {}),
     ...(command.label ? { label: command.label } : {}),
+    ...(ownerId ? { ownerId, timeZone: resolveNeonCronDefaultTimeZone(env) } : {}),
     deliveryTarget: {
       channel: "discord",
       accountId: message.accountId,
@@ -131,7 +136,7 @@ export async function processNeonCronCommand(
     return createRejectedCronCommandResult(command, before, resolved.reason);
   }
 
-  const gate = options.gate ?? resolveNeonCronStoreGate(options.env ?? process.env);
+  const gate = options.gate ?? resolveNeonCronStoreGate(env);
   const append = await appendNeonCronStoreEvent(projectRoot, gate, resolved.event);
   const after = projectNeonCronStoreJobs(await readNeonCronStoreEvents(projectRoot));
   if (append.state !== "appended") {

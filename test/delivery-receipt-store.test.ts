@@ -106,6 +106,29 @@ describe("Neon exactly-once delivery receipts", () => {
     }
   });
 
+  it("can leave an uncertain delivery pending without sending it again", async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), "neon-delivery-receipt-"));
+    let sendCalls = 0;
+    try {
+      const options = {
+        ...createOptions(projectRoot, async () => {
+          sendCalls += 1;
+          throw new Error("response lost after platform send");
+        }),
+        retryUncertain: false
+      };
+      await executeNeonExactlyOnceDelivery(options);
+      const replay = await executeNeonExactlyOnceDelivery(options);
+
+      assert.equal(replay.state, "transport-error");
+      assert.equal(replay.reason, "prior delivery is unconfirmed");
+      assert.equal((await readNeonDeliveryReceipt(projectRoot, options.intentId))?.state, "uncertain");
+      assert.equal(sendCalls, 1);
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
   it("fails closed when an intent payload changes", async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), "neon-delivery-receipt-"));
     let sendCalls = 0;

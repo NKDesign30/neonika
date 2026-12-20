@@ -1,11 +1,11 @@
 /**
- * Heartbeat active-hours window (pure, UTC-only).
+ * Active-hours window (pure).
  *
- * UTC-only port of upstream `src/infra/heartbeat-active-hours.ts`. Upstream
- * resolves a configurable IANA timezone via `Intl`; Neonika hard-codes UTC
- * (consistent with the UTC-only cron schedule parser) so the check is fully
- * deterministic and never leaks the host timezone. `now` is always injected as
- * `nowMs` — no internal `Date.now()`, so tests are not wall-clock time-bombs.
+ * Port of upstream `src/infra/heartbeat-active-hours.ts`. The heartbeat check
+ * stays UTC-only so it is deterministic and never leaks the host timezone;
+ * zoned cron jobs resolve their own wall clock and pass the minute of the day
+ * to `isNeonWallMinuteWithinActiveHours`. `now` is always injected as `nowMs`
+ * — no internal `Date.now()`, so tests are not wall-clock time-bombs.
  *
  * Fail-open: invalid config or an unparseable `now` returns `true` (active), so
  * a config typo never silently blocks heartbeats. The runtime gate above this
@@ -33,12 +33,11 @@ export function isWithinNeonHeartbeatActiveHours(
     return true;
   }
 
-  const startMin = parseNeonHeartbeatActiveHoursTime({ allow24: false }, activeHours.start);
-  const endMin = parseNeonHeartbeatActiveHoursTime({ allow24: true }, activeHours.end);
-  if (startMin === null || endMin === null) {
+  const window = resolveActiveWindowMinutes(activeHours);
+  if (!window) {
     return true; // fail-open on invalid config
   }
-  if (startMin === endMin) {
+  if (window.startMin === window.endMin) {
     return false; // null window
   }
 
@@ -46,12 +45,20 @@ export function isWithinNeonHeartbeatActiveHours(
   if (currentMin === null) {
     return true; // fail-open on unparseable now
   }
+  return isMinuteInWindow(window, currentMin);
+}
 
-  if (endMin > startMin) {
-    return currentMin >= startMin && currentMin < endMin;
-  }
-  // Wrap over midnight (e.g. 22:00-06:00).
-  return currentMin >= startMin || currentMin < endMin;
+/**
+ * Same window check for a wall-clock minute of the day (0-1439) the caller has
+ * already resolved in its own zone; scheduled cron jobs filter their slots with
+ * it. Fail-open on an invalid window, a `start === end` window is never active.
+ */
+export function isNeonWallMinuteWithinActiveHours(
+  activeHours: INeonHeartbeatActiveHours,
+  minuteOfDay: number
+): boolean {
+  const window = resolveActiveWindowMinutes(activeHours);
+  return window ? isMinuteInWindow(window, minuteOfDay) : true;
 }
 
 /**
@@ -78,6 +85,28 @@ export function parseNeonHeartbeatActiveHoursTime(
     return null;
   }
   return hour * 60 + minute;
+}
+
+interface IActiveWindowMinutes {
+  readonly startMin: number;
+  readonly endMin: number;
+}
+
+function resolveActiveWindowMinutes(activeHours: INeonHeartbeatActiveHours): IActiveWindowMinutes | undefined {
+  const startMin = parseNeonHeartbeatActiveHoursTime({ allow24: false }, activeHours.start);
+  const endMin = parseNeonHeartbeatActiveHoursTime({ allow24: true }, activeHours.end);
+  return startMin === null || endMin === null ? undefined : { startMin, endMin };
+}
+
+function isMinuteInWindow(window: IActiveWindowMinutes, minuteOfDay: number): boolean {
+  if (window.startMin === window.endMin) {
+    return false; // null window
+  }
+  if (window.endMin > window.startMin) {
+    return minuteOfDay >= window.startMin && minuteOfDay < window.endMin;
+  }
+  // Wrap over midnight (e.g. 22:00-06:00).
+  return minuteOfDay >= window.startMin || minuteOfDay < window.endMin;
 }
 
 function resolveMinutesUtc(nowMs: number): number | null {

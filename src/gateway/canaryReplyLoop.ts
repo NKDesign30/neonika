@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika (the schedule card as the one reply message).
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import type { INeonOutboundSendResult, INeonOutboundSender } from "./outboundSender.js";
 import type { INeonDeliveryQueueTarget } from "./deliveryQueue.js";
 import type { TNeonOutboundStage } from "../core/cutover.js";
@@ -22,6 +25,8 @@ import { parseNeonDiscordCardMarker } from "./discordCardMarker.js";
 import type { INeonDiscordEmbed } from "./discordRichPayload.js";
 import { parseNeonDiscordButtonsMarker } from "./discordAgentButtons.js";
 import { parseNeonDiscordPlanApprovalMarker } from "./discordPlanApproval.js";
+import { neonScheduledTurnMissingProposalNote, parseNeonScheduledTurnMarker } from "../automation/scheduledTurnMarker.js";
+import type { INeonScheduledTurnCardRuntime } from "./scheduledTurnCards.js";
 
 export type TNeonCanaryReplyLoopState =
   | "delivered"
@@ -69,7 +74,11 @@ export interface IDeliverNeonCanaryReplyForRunOptions {
   readonly replyMode?: TNeonCanaryReplyMode;
   readonly projectRoot?: string;
   readonly pdfReview?: INeonPdfReviewRuntime;
+  /** Turns a schedule proposal marker into the owner's confirmation card, sent as the one reply message. */
+  readonly scheduleCards?: INeonScheduledTurnCardRuntime;
   readonly voiceReply?: INeonDiscordVoiceReplyOptions;
+  /** `false`: an unconfirmed earlier attempt of the same run is reported, never sent again. */
+  readonly retryUncertain?: boolean;
 }
 
 export async function deliverNeonCanaryReplyForRun(
@@ -83,7 +92,12 @@ export async function deliverNeonCanaryReplyForRun(
   const parsedCardMarker = parseNeonDiscordCardMarker(parsedPollMarker.text);
   const parsedButtonsMarker = parseNeonDiscordButtonsMarker(parsedCardMarker.text);
   const parsedPlanApprovalMarker = parseNeonDiscordPlanApprovalMarker(parsedButtonsMarker.text);
-  const text = parsedPlanApprovalMarker.text;
+  const parsedScheduleMarker = parseNeonScheduledTurnMarker(parsedPlanApprovalMarker.text);
+  const scheduleMarker = options.scheduleCards ? parsedScheduleMarker.marker : undefined;
+  // A schedule marker that yields no card says so instead of vanishing.
+  const text = parsedScheduleMarker.markerCount > 0 && !scheduleMarker
+    ? [parsedScheduleMarker.text, neonScheduledTurnMissingProposalNote].filter((part) => part.length > 0).join("\n\n")
+    : parsedScheduleMarker.text;
   const poll = parsedPollMarker.poll;
   const card = parsedCardMarker.card;
   const buttons = parsedButtonsMarker.buttons;
@@ -110,7 +124,7 @@ export async function deliverNeonCanaryReplyForRun(
     };
   }
 
-  if (text.length === 0 && !poll && !card) {
+  if (text.length === 0 && !poll && !card && !scheduleMarker) {
     return {
       state: "skipped",
       runId: options.run.runId,
@@ -123,7 +137,7 @@ export async function deliverNeonCanaryReplyForRun(
 
   // Marker-only reply: the agent answered with nothing but poll/card markers.
   // Neither needs a text body, so deliver just the marker payloads.
-  if (text.length === 0) {
+  if (text.length === 0 && !scheduleMarker) {
     const pollResult = poll ? await deliverCanaryReplyPoll(options, target, poll) : undefined;
     const cardResult = card ? await deliverCanaryReplyCard(options, target, card) : undefined;
     const sentAny = pollResult?.sent === true || cardResult?.sent === true;
@@ -149,11 +163,30 @@ export async function deliverNeonCanaryReplyForRun(
     const media = await createNeonLocalMediaAttachmentsFromText(text, {
       projectRoot: options.projectRoot ?? options.run.request.workspaceRoot
     });
-    const formattedText = formatNeonDiscordReplyText(media.text);
+    let formattedText = formatNeonDiscordReplyText(media.text);
     const voiceAttachment = shouldCreateVoiceReply(options.run, options.voiceReply)
       ? await createNeonDiscordVoiceReplyAttachment(media.text, options.voiceReply)
       : undefined;
     const attachments = voiceAttachment ? [...media.attachments, voiceAttachment] : media.attachments;
+    if (options.scheduleCards && scheduleMarker) {
+      // Single render: the card carries the reply text. A card message cannot
+      // carry files; a voice reply is dropped for it, a file keeps the text path.
+      const scheduled = media.attachments.length > 0
+        ? { state: "not-applicable" as const, note: "Den Terminvorschlag bitte ohne Datei noch einmal anfragen." }
+        : await options.scheduleCards.present({ run: options.run, target, text: formattedText, marker: scheduleMarker });
+      if (scheduled.state === "presented") {
+        return {
+          state: "delivered",
+          runId: options.run.runId,
+          outboundSent: true,
+          target,
+          bodyPreview: redactText(formattedText).slice(0, 280),
+          messageId: scheduled.messageId,
+          reason: "scheduled-turn-card"
+        };
+      }
+      formattedText = [formattedText.trim(), scheduled.note].filter((part) => part.length > 0).join("\n\n");
+    }
     if (options.pdfReview) {
       const review = await options.pdfReview.startReview({
         run: options.run,
@@ -223,6 +256,7 @@ export async function deliverNeonCanaryReplyForRun(
       kind,
       target,
       payloadHash,
+      ...(options.retryUncertain === false ? { retryUncertain: false } : {}),
       send
     });
     return await attachCanaryReplyMarkers(
@@ -308,6 +342,7 @@ async function deliverCanaryReplyCard(
       kind: "embed",
       target,
       payloadHash,
+      ...(options.retryUncertain === false ? { retryUncertain: false } : {}),
       send: (deliveryTarget) => sendEmbeds(deliveryTarget, [card])
     });
     return result.state === "delivered" || result.state === "already-delivered"
@@ -356,6 +391,7 @@ async function deliverCanaryReplyPoll(
       kind: "poll",
       target,
       payloadHash,
+      ...(options.retryUncertain === false ? { retryUncertain: false } : {}),
       send: (deliveryTarget) => sendPoll(deliveryTarget, poll)
     });
     return result.state === "delivered" || result.state === "already-delivered"

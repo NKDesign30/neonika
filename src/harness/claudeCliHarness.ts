@@ -1,3 +1,4 @@
+import { NEON_SCHEDULED_TURN_MARKER_INSTRUCTION } from "../automation/scheduledTurnMarker.js";
 import {
   buildClaudeAllowControlResponse,
   buildClaudeDenyControlResponse,
@@ -382,6 +383,8 @@ function buildClaudeBaseInstructions(input: ICodexHarnessInput): string {
           NEON_DISCORD_CARD_MARKER_INSTRUCTION,
           NEON_DISCORD_BUTTONS_MARKER_INSTRUCTION,
           NEON_DISCORD_FILE_DELIVERY_INSTRUCTION,
+          // Proposing writes a file under state/; a read-only lane could only fail at it.
+          ...(input.binding.mode === "write" ? [NEON_SCHEDULED_TURN_MARKER_INSTRUCTION] : []),
           resolveNeonDiscordWorkGovernanceInstruction(input.binding.channelId)
         ]
       : []),

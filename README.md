@@ -177,8 +177,59 @@ they start a real server, exercise a real path, and print what happened.
 node dist/src/cli.js gateway-api-smoke        # HTTP gateway, start to teardown
 node dist/src/cli.js mission-control-ui-smoke # dashboard renders
 node dist/src/cli.js doctor-smoke             # every health check
+node dist/src/cli.js service-audit            # crash loops of the installed services
 node dist/src/cli.js tui                      # read-only terminal dashboard
 ```
+
+### Reaching Mission Control from another host
+
+The gateway answers only requests whose `Host` header is a loopback name
+(`127.0.0.1`, `localhost` or `[::1]`, any port). Every other host gets
+`421 Misdirected Request` on HTTP, and its WebSocket upgrade is dropped. This
+stops a page on a foreign domain that re-resolves to `127.0.0.1` (DNS
+rebinding) from reading the dashboard. A browser that opens the LAN or tailnet
+name gets 421, and so does a node runner on another device whose
+`NEON_NODE_GATEWAY_URL` names this host that way.
+
+The Host check is DNS-rebinding protection, not access control: a client that
+can reach the port can send `Host: 127.0.0.1` itself. Access is decided by the
+connection. A direct loopback client reaches every route. Any other peer,
+including a request a local reverse proxy relays with forwarding headers
+(`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`, `CF-Connecting-IP`,
+`True-Client-IP`), reaches only:
+
+- `/api/neon-gateway/protocol`, the protocol description, which holds no
+  operator data;
+- `/api/neon-nodes/transport/poll` and `/api/neon-nodes/transport/results`,
+  which a node runner calls with its device session id and secret;
+- any route, when it sends `NEON_GATEWAY_HTTP_MUTATION_TOKEN` as
+  `Authorization: Bearer …` or `x-neon-gateway-token`.
+
+Everything else, Mission Control itself included, answers such a peer with
+`403 loopback-only` for reads and `401` for writes. The WebSocket keeps its own
+rule: a remote connect needs the same token. A local reverse proxy that sends
+none of the forwarding headers looks like a local client, so do not put the
+gateway behind one.
+
+Open Mission Control from another machine through an SSH tunnel, which needs
+no setting because the browser still sends a loopback name:
+
+```bash
+ssh -L 8797:127.0.0.1:8798 your-host   # then open http://127.0.0.1:8797/mission-control
+```
+
+For a node runner on another device whose `NEON_NODE_GATEWAY_URL` names this
+host by its LAN or tailnet name, allow that name with
+`NEON_GATEWAY_ALLOWED_HOST`. A value with a port (`host:8443`) allows only that
+port; without one, any port:
+
+```bash
+NEONIKA_HOST=0.0.0.0 NEON_GATEWAY_ALLOWED_HOST=gateway.example.net neonika mission-control-serve
+```
+
+A value that is not a host name (a scheme, a path, a list, a bare IPv6
+address) allows nothing: the server prints a warning at start and
+`neonika doctor` shows it on the gateway row.
 
 ### Failed-run supersession
 
@@ -303,6 +354,56 @@ NEON_DISCORD_ALLOWED_CHANNELS=...
 node dist/src/cli.js discord-shadow-tap
 ```
 
+Slack connects the same way over Socket Mode, so it needs no public URL. Create
+a Slack app with Socket Mode on, subscribe it to `app_mention` and the
+`message.*` events you want, and give it an app-level token with
+`connections:write`. The bot token needs `chat:write` plus the read scope of
+each event: `app_mentions:read` for `app_mention`, and `channels:history`,
+`groups:history`, `im:history` or `mpim:history` for `message.channels`,
+`message.groups` (private channels), `message.im` and `message.mpim`. Every
+allowlist is required and takes ids only; a sender who is not listed never
+starts a run:
+
+```bash
+NEON_SLACK_BOT_TOKEN=xoxb-...
+NEON_SLACK_APP_TOKEN=xapp-...
+NEON_SLACK_ALLOWED_TEAMS=...
+NEON_SLACK_ALLOWED_CHANNELS=...
+NEON_SLACK_ALLOWED_USERS=...
+node dist/src/cli.js slack-tap
+```
+
+The tap records a terminal run for every admitted message and answers in the
+message's thread only when `NEON_SLACK_TAP_REPLY=1` is set and outbound is armed
+for that channel (`arm-outbound`, with the channel in
+`NEON_CUTOVER_CANARY_CHANNELS`). It reads the arming on every reply, so
+`disarm-outbound` silences a running tap. `NEON_SLACK_TAP_HARNESS=codex` swaps
+the dry harness for Codex; `NEON_SLACK_REPLY_PLACEMENT=channel` answers in the
+channel instead of a thread. The other keys are optional:
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `NEON_SLACK_AGENT_ID` | `chaty` | Agent profile that answers |
+| `NEON_SLACK_ACCOUNT_ID` | `default` | Account label on runs and replay keys |
+| `NEON_SLACK_MENTION_POLICY` | `workspace` | `workspace` and `always` start a run in a channel only when the bot is mentioned (a DM counts as a mention); `never` takes every message in an allowed channel |
+| `NEON_SLACK_TAP_RUN_MODE` | `read-only` | `write` lets the agent change files in the project |
+| `NEON_SLACK_TAP_REPLY` | off | `1`, `true`, `yes` or `ready` turns replies on |
+
+`NEON_CUTOVER_CANARY_CHANNELS` is shared with Discord: a Slack channel id in it
+also counts as a Canary channel for Discord, so with one Discord channel plus a
+Slack one the heartbeat no longer finds a single Discord channel to post to.
+Delivery receipts do not record the platform, so the Discord cockpit totals
+include Slack replies.
+
+A Codex run in `discord-shadow-tap` or `slack-tap` that goes quiet is watched:
+after 2 minutes without activity the Discord progress card warns, after 6 (15
+while a tool runs) the turn is interrupted and the same session gets exactly
+one recovery turn. `NEON_RUN_STALL_WATCHDOG=off` turns this off;
+`NEON_RUN_STALL_WARN_MS`, `NEON_RUN_STALL_ABORT_MS` and
+`NEON_RUN_STALL_TOOL_ABORT_MS` change the limits, and the tool limit is never
+below the turn limit. With `NEON_LIVE_RUN_LIFECYCLE_ENABLED=ready` the watchdog
+also reads activity from the in-flight run registry.
+
 The agent registry ships built-in profiles and layers an optional operator
 roster over them. Drop a `config/agents.json` next to the project root — an
 array of profiles, or an object with an `agents` array:
@@ -370,6 +471,60 @@ policy. Without all of them, delivery is recorded as suppressed.
 Live scheduled Discord delivery is available inside `discord-shadow-tap`, where
 the real Discord transport is already owned; standalone daemon commands never
 construct a channel transport and therefore remain suppressed.
+
+Operator jobs come from `cron-add` (store writes need
+`NEON_CRON_STORE_ENABLED=ready`). Each job belongs to the owner identity linked
+by `neonika onboard`, and says when and what it runs:
+
+```bash
+node dist/src/cli.js cron-add brief "30 7 * * 1-5" Morning brief \
+  --tz Europe/Berlin --prompt "List the three oldest open tasks." \
+  --agent rex --active-hours 07:00-19:00 --quiet
+node dist/src/cli.js cron-add review at:2027-03-28T09:00 Quarter review
+```
+
+A cron expression runs on the wall clock of its zone, also across a DST change;
+`at:` runs once and is then done. `--active-hours` applies to cron expressions
+only; `cron-add` refuses it with `at:` or `every-`. Without `--tz` the zone is
+`NEON_CRON_TIME_ZONE`, else UTC. Jobs stored before zones existed keep their
+UTC schedule. `cron-next-run "<expr>" --tz <zone>` previews the next runs.
+
+A due window runs at most once. After downtime a job runs once, for its latest
+missed window; a window older than 24 hours is skipped, and so is a one-shot
+whose time passed more than 24 hours ago. A turn that answers exactly
+`NO_REPLY` ends silently: the run is recorded, nothing is posted. A failed turn
+backs the job off for 1, 5, 15, then 60 minutes; the fifth failure in a row
+pauses it and leaves one notice for its owner in the job's channel, through
+the same Canary-gated delivery as every scheduled post. A job from `cron-add`
+has no channel of its own; inside `discord-shadow-tap` its notice goes to the
+single Canary channel, and where there is none, Doctor's `scheduled-turns` row
+names the job as paused without a notice. `cron-enable <id>` (or
+any other change to the job) resumes it with a fresh count. A post whose
+delivery was not confirmed counts as a failure and is never sent again; check
+the channel. The counts live in `state/automation/cron-job-health.json`.
+
+An agent in a Discord lane that may write can propose a job instead of adding
+one. It runs `cron-propose`, which takes the schedule, prompt, name, zone,
+active hours and quiet flag but no owner or channel, records an inert proposal
+under `state/cron/schedule-proposals.jsonl` and prints a marker line for the
+answer:
+
+```bash
+node dist/src/cli.js cron-propose --cron "30 7 * * 1-5" --text "Open offers" \
+  --prompt "List the offers that are still open." --tz Europe/Berlin
+```
+
+The tap turns the marker into one message: the answer plus a card with the
+schedule as a sentence, the whole prompt, and Aktivieren and Verwerfen. Only the
+Discord account linked to the onboarding owner gets a card and can press it.
+Aktivieren adds the cron job, owned by that owner and posting to the channel the
+request came from; from then on it runs like every other job. Verwerfen adds
+nothing. Proposed runs lie at least 30 minutes apart, an owner holds at most
+ten active jobs, and the card needs armed outbound, `NEON_CRON_STORE_ENABLED`
+and a channel on the Canary allowlist. Doctor's `scheduled-turns` row counts
+active, proposed, disabled and failing jobs; the Mission Control cron view lists
+the proposals still waiting for the owner. `scheduled-turn-cards-smoke` runs
+the whole path through the tap with a fake clock.
 
 ## Development
 

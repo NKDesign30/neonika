@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 /**
  * Adapted in part from OpenClaw src/agents/tool-display-config.ts.
  * See THIRD_PARTY_NOTICES.md for attribution and license details.
@@ -117,6 +120,8 @@ export type TCodexRunEvent =
       readonly type: "error";
       readonly message: string;
       readonly willRetry: boolean;
+      /** Present when the error belongs to one turn of the thread. */
+      readonly turnId?: string;
     }
   | {
       readonly type: "unknown";
@@ -352,8 +357,10 @@ export function projectCodexNotification(
       };
     }
     case "error": {
+      const turnId = readString(params?.["turnId"]);
       return {
         type: "error",
+        ...(turnId ? { turnId } : {}),
         message: redactText(
           readNestedString(params, ["error", "message"]) ??
             readString(params?.["message"]) ??

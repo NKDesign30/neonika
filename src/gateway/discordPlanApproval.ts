@@ -136,17 +136,16 @@ export function resolveNeonDiscordWorkGovernanceInstruction(
     : NEON_DISCORD_WORK_GOVERNANCE_INSTRUCTION;
 }
 
+/** Directory of the plan approval session files. */
+export function resolveNeonDiscordPlanApprovalSessionDir(projectRoot: string): string {
+  return join(projectRoot, "state", "gateway", "plan-approvals");
+}
+
 export function resolveNeonDiscordPlanApprovalSessionPath(
   projectRoot: string,
   approvalId: string
 ): string {
-  return join(
-    projectRoot,
-    "state",
-    "gateway",
-    "plan-approvals",
-    `${requireApprovalId(approvalId)}.json`
-  );
+  return join(resolveNeonDiscordPlanApprovalSessionDir(projectRoot), `${requireApprovalId(approvalId)}.json`);
 }
 
 export function createNeonDiscordPlanApprovalRuntime(
