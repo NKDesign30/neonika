@@ -1,6 +1,8 @@
 // Adapted from NK Design's Neon runtime for Neonika.
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
+import { createHash } from "node:crypto";
+
 import type { INeonAgentProfile } from "../agents/registry.js";
 import { computeNeonNextRunAtMs } from "../automation/cronSchedule.js";
 import {
@@ -21,6 +23,7 @@ import {
   neonScheduledTurnMinGapMinutes,
   neonScheduledTurnProposalPromptMaxLength,
   openNeonScheduledTurnProposalStore,
+  revalidateNeonScheduledTurnProposal,
   type INeonScheduledTurnProposal,
   type INeonScheduledTurnProposalClaim
 } from "../automation/scheduledTurnProposals.js";
@@ -56,6 +59,7 @@ export type TNeonScheduledTurnCardRejectReason =
   | "no-upcoming-run"
   | "invalid-schedule"
   | "prompt-not-shown"
+  | "invalid-proposal"
   | "owner-at-limit";
 
 export type TNeonScheduledTurnCardPresentResult =
@@ -133,6 +137,7 @@ const notes: Readonly<Record<TNeonScheduledTurnCardRejectReason, string>> = {
   "no-upcoming-run": "Der Zeitpunkt ist schon vorbei.",
   "invalid-schedule": `Dieser Zeitplan läuft zu oft. Zwischen zwei Läufen müssen mindestens ${neonScheduledTurnMinGapMinutes} Minuten liegen.`,
   "prompt-not-shown": "Der Auftrag passt nicht vollständig auf die Karte. Bitte kürzer noch einmal anfragen.",
+  "invalid-proposal": "Der Terminvorschlag ist ungültig. Bitte noch einmal anfragen.",
   "owner-at-limit": `Du hast schon ${neonScheduledTurnMaxActivePerOwner} aktive geplante Läufe. Deaktiviere oder lösche erst einen.`
 };
 
@@ -262,6 +267,12 @@ export function createNeonScheduledTurnCardRuntime(
       proposal = claimed;
     }
     const claim = requireClaim(proposal);
+    // The card shows the re-checked proposal; its buttons carry a pin of
+    // exactly that content, so a revision appended later cannot be activated.
+    const shown = revalidateNeonScheduledTurnProposal(proposal, now().getTime());
+    if (!shown) {
+      return reject("invalid-proposal");
+    }
     let activateCustomId = claim.activateCustomId;
     let discardCustomId = claim.discardCustomId;
     if (!activateCustomId || !discardCustomId) {
@@ -274,7 +285,7 @@ export function createNeonScheduledTurnCardRuntime(
         interactionKind: "button",
         // One click on either button closes the card.
         consumptionKey: `scheduled-turn:${proposalId}`,
-        resourceRef: proposalId,
+        resourceRef: `${proposalId}:${pinNeonScheduledTurnCard(shown, claim)}`,
         expiresAt: claim.expiresAt,
         handler: handleAction
       }).customId;
@@ -292,7 +303,7 @@ export function createNeonScheduledTurnCardRuntime(
         { label: "Verwerfen", style: "secondary", customId: discardCustomId }
       ]
     }];
-    const messageId = await deliverCard(input, proposal, rows, [activateCustomId, discardCustomId]);
+    const messageId = await deliverCard(input, shown, rows, [activateCustomId, discardCustomId]);
     proposals.mutateClaim(proposalId, (current) => current.claim && !current.claim.cardMessageId
       ? { ...current.claim, cardMessageId: messageId }
       : undefined);
@@ -366,7 +377,8 @@ export function createNeonScheduledTurnCardRuntime(
   };
 
   const handleAction = async (context: INeonDiscordComponentActionContext): Promise<INeonDiscordComponentActionOutcome> => {
-    const proposal = proposals.get(context.resourceRef ?? "");
+    const [proposalId = "", pin] = (context.resourceRef ?? "").split(":");
+    const proposal = proposals.get(proposalId);
     const claim = proposal?.claim;
     if (!proposal || !claim) {
       throw new Error("Scheduled turn proposal is unavailable");
@@ -389,10 +401,41 @@ export function createNeonScheduledTurnCardRuntime(
     if (context.actionType !== actionTypes.activate) {
       throw new Error("Unknown scheduled turn card action");
     }
-    return { message: await activate(proposal, claim) };
+    // Activate what the card showed or nothing: the proposal file is append-only
+    // and the newest revision of an id wins, so it is checked against the pin.
+    const shown = revalidateNeonScheduledTurnProposal(proposal, now().getTime());
+    if (!shown || pin === undefined || pinNeonScheduledTurnCard(shown, claim) !== pin) {
+      return { message: "Nicht aktiviert: Der Terminvorschlag wurde nach dem Anzeigen geändert. Bitte noch einmal anfragen." };
+    }
+    return { message: await activate(shown, claim) };
   };
 
   return { present, handleAction };
+}
+
+/**
+ * Pin of what a card showed and where its job would post: the re-checked
+ * proposal content plus the claim fields that never change after the claim.
+ */
+function pinNeonScheduledTurnCard(proposal: INeonScheduledTurnProposal, claim: INeonScheduledTurnProposalClaim): string {
+  return createHash("sha256")
+    .update(JSON.stringify([
+      proposal.id,
+      proposal.schedule,
+      proposal.timeZone,
+      proposal.activeHours ?? null,
+      proposal.quiet,
+      proposal.label,
+      proposal.prompt,
+      claim.runId,
+      claim.ownerUserId,
+      claim.accountId,
+      claim.guildId,
+      claim.channelId,
+      claim.agentId
+    ]))
+    .digest("hex")
+    .slice(0, 32);
 }
 
 function checkUnclaimedProposal(

@@ -212,6 +212,52 @@ export function buildNeonScheduledTurnProposal(
   };
 }
 
+/**
+ * A stored proposal as a card may show and activate it, re-checked with the
+ * rules `cron-propose` applied: schedule, zone, active hours, prompt and label
+ * validated again, prompt and label redacted, the sentence recomputed. Any
+ * process with write access to the project can append to the proposal file,
+ * so nothing read from it is shown as written. Undefined when the stored
+ * revision would not pass `cron-propose` at `nowMs`.
+ */
+export function revalidateNeonScheduledTurnProposal(
+  proposal: INeonScheduledTurnProposal,
+  nowMs: number
+): INeonScheduledTurnProposal | undefined {
+  let rebuilt: INeonScheduledTurnProposal;
+  try {
+    rebuilt = buildNeonScheduledTurnProposal(
+      {
+        schedule: proposal.schedule.startsWith("at:")
+          ? { kind: "at", at: proposal.schedule.slice("at:".length) }
+          : { kind: "cron", expr: proposal.schedule },
+        prompt: proposal.prompt,
+        label: proposal.label,
+        timeZone: proposal.timeZone,
+        ...(proposal.activeHours ? { activeHours: `${proposal.activeHours.start}-${proposal.activeHours.end}` } : {}),
+        quiet: proposal.quiet
+      },
+      { nowMs, defaultTimeZone: proposal.timeZone, createId: () => proposal.id }
+    );
+  } catch (error) {
+    if (error instanceof NeonScheduledTurnProposalInputError) {
+      return undefined;
+    }
+    throw error;
+  }
+  const { activeHours: _storedHours, ...stored } = proposal;
+  return {
+    ...stored,
+    label: rebuilt.label,
+    prompt: rebuilt.prompt,
+    schedule: rebuilt.schedule,
+    timeZone: rebuilt.timeZone,
+    ...(rebuilt.activeHours ? { activeHours: rebuilt.activeHours } : {}),
+    quiet: rebuilt.quiet,
+    sentence: rebuilt.sentence
+  };
+}
+
 /** A proposed cron schedule's runs lie at least 30 minutes apart; a one-shot always fits. */
 export function assertNeonScheduledTurnProposalLimits(schedule: string): void {
   const parsed = parseNeonCronSchedule(schedule);

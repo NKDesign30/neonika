@@ -397,6 +397,7 @@ export {
   neonScheduledTurnProposalTtlMs,
   openNeonScheduledTurnProposalStore,
   resolveNeonScheduledTurnProposalPath,
+  revalidateNeonScheduledTurnProposal,
   runNeonCronProposeCommand,
   type IBuildNeonScheduledTurnProposalOptions,
   type INeonCronProposeContext,

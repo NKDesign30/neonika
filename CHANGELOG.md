@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Schedule cards now activate exactly the proposal they showed: the buttons
+  carry a pin of the shown schedule, prompt and target, and a revision
+  appended to `schedule-proposals.jsonl` after the card is refused. Stored
+  proposals are re-checked with the `cron-propose` rules before a card shows
+  them, with the prompt and label redacted and the sentence recomputed.
 - Discord `/cron add` now refuses to add a job while no owner identity is
   linked and reads its time in `NEON_CRON_TIME_ZONE`, exactly as `cron-add`
   does, instead of creating an ownerless UTC job.
