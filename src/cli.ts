@@ -5264,7 +5264,7 @@ async function runSlackTap(): Promise<undefined> {
   const harness =
     config.harnessMode === "dry"
       ? createDryRunHarness()
-      : createDiscordCodexTapHarness(createNeonInFlightRunRegistry({ gate: resolveNeonInFlightRunGate() }));
+      : createDiscordTapWatchedHarness(createNeonInFlightRunRegistry({ gate: resolveNeonInFlightRunGate() }));
   const roster = await loadNeonAgentProfiles(process.cwd());
   const stop = new AbortController();
   process.once("SIGTERM", () => stop.abort());
