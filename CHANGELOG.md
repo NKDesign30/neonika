@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Documented every `NEON_SLACK_*` key, the Slack read scope of each message
+  event (private channels and group DMs were missing), the stall watchdog's
+  `NEON_RUN_STALL_*` keys, and two known Slack limits: the Canary channel list
+  is shared with Discord and delivery receipts do not record the platform.
+  `.env.example` now names the default port 8798 instead of 8788.
+- Known behaviour kept from the source runtime: an unconfirmed scheduled post
+  counts toward the auto-pause streak; agent proposals are limited to 10 active
+  jobs per owner, 30 minutes between runs, 30 minutes until an unshown
+  proposal expires and 6 hours per card; scheduled runs that posted nothing are
+  left out of the chat context.
 - The Mission Control logs view reads the runtime logs under the config root
   and the node runner logs where this install's LaunchAgent writes them, so
   `mission-control-serve` from a checkout and `runtime-service-run` show the

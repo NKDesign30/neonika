@@ -352,8 +352,10 @@ node dist/src/cli.js discord-shadow-tap
 Slack connects the same way over Socket Mode, so it needs no public URL. Create
 a Slack app with Socket Mode on, subscribe it to `app_mention` and the
 `message.*` events you want, and give it an app-level token with
-`connections:write`. The bot token needs `chat:write` plus the read scopes for
-those events (`app_mentions:read`, `channels:history`, `im:history`). Every
+`connections:write`. The bot token needs `chat:write` plus the read scope of
+each event: `app_mentions:read` for `app_mention`, and `channels:history`,
+`groups:history`, `im:history` or `mpim:history` for `message.channels`,
+`message.groups` (private channels), `message.im` and `message.mpim`. Every
 allowlist is required and takes ids only; a sender who is not listed never
 starts a run:
 
@@ -372,7 +374,30 @@ for that channel (`arm-outbound`, with the channel in
 `NEON_CUTOVER_CANARY_CHANNELS`). It reads the arming on every reply, so
 `disarm-outbound` silences a running tap. `NEON_SLACK_TAP_HARNESS=codex` swaps
 the dry harness for Codex; `NEON_SLACK_REPLY_PLACEMENT=channel` answers in the
-channel instead of a thread.
+channel instead of a thread. The other keys are optional:
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `NEON_SLACK_AGENT_ID` | `chaty` | Agent profile that answers |
+| `NEON_SLACK_ACCOUNT_ID` | `default` | Account label on runs and replay keys |
+| `NEON_SLACK_MENTION_POLICY` | `workspace` | `workspace` and `always` start a run in a channel only when the bot is mentioned (a DM counts as a mention); `never` takes every message in an allowed channel |
+| `NEON_SLACK_TAP_RUN_MODE` | `read-only` | `write` lets the agent change files in the project |
+| `NEON_SLACK_TAP_REPLY` | off | `1`, `true`, `yes` or `ready` turns replies on |
+
+`NEON_CUTOVER_CANARY_CHANNELS` is shared with Discord: a Slack channel id in it
+also counts as a Canary channel for Discord, so with one Discord channel plus a
+Slack one the heartbeat no longer finds a single Discord channel to post to.
+Delivery receipts do not record the platform, so the Discord cockpit totals
+include Slack replies.
+
+A Codex run in `discord-shadow-tap` or `slack-tap` that goes quiet is watched:
+after 2 minutes without activity the Discord progress card warns, after 6 (15
+while a tool runs) the turn is interrupted and the same session gets exactly
+one recovery turn. `NEON_RUN_STALL_WATCHDOG=off` turns this off;
+`NEON_RUN_STALL_WARN_MS`, `NEON_RUN_STALL_ABORT_MS` and
+`NEON_RUN_STALL_TOOL_ABORT_MS` change the limits, and the tool limit is never
+below the turn limit. With `NEON_LIVE_RUN_LIFECYCLE_ENABLED=ready` the watchdog
+also reads activity from the in-flight run registry.
 
 The agent registry ships built-in profiles and layers an optional operator
 roster over them. Drop a `config/agents.json` next to the project root — an
