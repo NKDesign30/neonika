@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { de } from "../locales/de.js";
 import { en } from "../locales/en.js";
 import { sl } from "../locales/sl.js";
@@ -74,3 +77,18 @@ class I18nManager {
 
 export const i18n = new I18nManager();
 export const t = (key: string, params?: Record<string, string>): string => i18n.t(key, params);
+
+// For keys built from runtime values (a status word, a source id): an unknown
+// value shows itself instead of the dotted key path.
+export const tOr = (key: string, fallback: string, params?: Record<string, string>): string => {
+  const value = i18n.t(key, params);
+  return value === key ? fallback : value;
+};
+
+// Counted nouns ("1 Job", "3 Jobs"): `<key>.one` / `<key>.other` by the
+// locale's plural rules, `{n}` is the formatted count. A category the strings
+// do not carry (Slovenian "two"/"few") falls back to `other`.
+export const tCount = (key: string, count: number, n: string): string => {
+  const category = new Intl.PluralRules(i18n.getLocale()).select(count);
+  return tOr(`${key}.${category}`, t(`${key}.other`, { n }), { n });
+};

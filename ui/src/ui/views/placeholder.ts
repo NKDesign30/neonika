@@ -24,6 +24,8 @@ const TAB_META: Record<Tab, { icon: IconName; sub: string }> = {
   channels: { icon: "link", sub: "Connect Slack, Telegram, Discord, Signal and more." },
   logs: { icon: "scrollText", sub: "Live runtime logs and diagnostics." },
   sites: { icon: "barChart", sub: "Reach and analytics for configured Neonika sites." },
+  approvals: { icon: "sealCheck", sub: "Open and decided approvals across delivery, runner service, node actions and plans." },
+  devices: { icon: "devices", sub: "Paired devices with scopes, expiry and last contact." },
 };
 
 export class NeonPlaceholder extends LitElement {

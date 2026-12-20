@@ -342,3 +342,50 @@ neon-sites .flag { width: 17px; height: 12px; border-radius: 2px; flex-shrink: 0
   neon-sites .stats { grid-template-columns: repeat(2, 1fr); }
   neon-sites .cols { grid-template-columns: 1fr; }
 }
+
+/* ============================================================
+   Adapted from NK Design's Neon runtime for Neonika.
+   Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+   Operator views: approvals, devices, log tail, usage
+   ============================================================ */
+.page__actions { display: flex; align-items: center; gap: 8px; }
+.seg__count { margin-left: 5px; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-quaternary); font-variant-numeric: tabular-nums; }
+.seg__btn--active .seg__count { color: var(--text-tertiary); }
+.inline-warn { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 11px; color: var(--status-warning); }
+.select--compact { height: 32px; width: auto; min-width: 200px; max-width: 360px; padding: 0 10px; font-size: 12.5px; }
+.select--compact:focus-visible, .seg__btn:focus-visible { outline: 2px solid var(--stroke-brand); outline-offset: 2px; }
+.tag--warn { background: var(--color-alpha-white-04); color: var(--status-warning); }
+
+.approval__preview { color: var(--text-primary); font-size: 13px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.approval__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 5px; }
+
+.device__row { grid-template-columns: minmax(0, 1fr) auto; }
+.device__scopes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+
+/* Sized so the log, not the page, scrolls: 100dvh minus app bar, page head,
+   filter bar and padding. */
+.logwrap--tail { max-height: calc(100dvh - 266px); min-height: 240px; overflow-y: auto; }
+.logline--tail { grid-template-columns: minmax(0, 1fr); }
+.logwrap--cols-tlm .logline--tail { grid-template-columns: 70px 44px minmax(0, 1fr); }
+.logwrap--cols-tm .logline--tail { grid-template-columns: 70px minmax(0, 1fr); }
+.logwrap--cols-lm .logline--tail { grid-template-columns: 44px minmax(0, 1fr); }
+.page__sub .dot { display: inline-block; margin-right: 6px; vertical-align: 1px; }
+@media (prefers-reduced-motion: reduce) {
+  .page__sub .dot--pulse { animation: none; }
+}
+.logline--tail .logline__msg { white-space: pre-wrap; overflow-wrap: anywhere; }
+.logwrap__note { padding: 4px 12px 8px; font-size: 11px; color: var(--text-quaternary); }
+.logs__stale { color: var(--status-warning); }
+
+.usage__tokens { font-family: var(--font-mono); min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+.bd__fill--ok { background: var(--brand-primary); }
+.bd__fill--error { background: var(--status-error); }
+.bd__fill--muted { background: var(--brand-muted); }
+
+@media (max-width: 720px) {
+  .nodegrid { grid-template-columns: 1fr; }
+  .logwrap--cols-tlm .logline--tail { grid-template-columns: 58px minmax(0, 1fr); }
+  .logwrap--cols-lm .logline--tail { grid-template-columns: minmax(0, 1fr); }
+  .logline--tail .logline__lvl { display: none; }
+  .select--compact { min-width: 0; width: 100%; max-width: none; }
+}

@@ -181,6 +181,36 @@ node dist/src/cli.js service-audit            # crash loops of the installed ser
 node dist/src/cli.js tui                      # read-only terminal dashboard
 ```
 
+### Reaching Mission Control from another host
+
+The gateway answers only requests whose `Host` header is a loopback name
+(`127.0.0.1`, `localhost` or `[::1]`, any port). Every other host gets
+`421 Misdirected Request` on HTTP, and its WebSocket upgrade is dropped. This
+stops a page on a foreign domain that re-resolves to `127.0.0.1` (DNS
+rebinding) from reading the dashboard. Binding to `0.0.0.0` alone therefore
+does not make Mission Control reachable from your LAN or tailnet, and a node
+runner on another device whose `NEON_NODE_GATEWAY_URL` names this host by its
+LAN or tailnet name is refused the same way.
+
+An SSH tunnel needs no setting, because the browser still sends a loopback name:
+
+```bash
+ssh -L 8797:127.0.0.1:8798 your-host   # then open http://127.0.0.1:8797/mission-control
+```
+
+To serve one LAN or tailnet name directly, allow it with
+`NEON_GATEWAY_ALLOWED_HOST`. A value with a port (`host:8443`) allows only that
+port; without one, any port:
+
+```bash
+NEONIKA_HOST=0.0.0.0 NEON_GATEWAY_ALLOWED_HOST=mission-control.example.net neonika mission-control-serve
+```
+
+The approvals, devices and logs views (`/api/neon-approvals`,
+`/api/neon-nodes/devices`, `/api/neon-logs`) answer direct loopback peers
+only, whatever the allowed host, and refuse requests that carry proxy
+forwarding headers. Open those views through the SSH tunnel.
+
 ### Failed-run supersession
 
 Historical failed runs stay active cutover evidence until an operator explicitly

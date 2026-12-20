@@ -27,15 +27,15 @@ repository's MIT license.
 
 ## NK Design Neon Runtime
 
-The Memory, live-indexer, redaction, run stall watchdog and Doctor service
-audit work below was adapted from NK Design's first-party Neon runtime for
-Neonika. Copyright (c) NK Design; included with owner permission under this
+The Memory, live-indexer, redaction, run stall watchdog, Doctor service audit
+and Mission Control operator view work below was adapted from NK Design's
+first-party Neon runtime for Neonika. Copyright (c) NK Design; included with owner permission under this
 repository's MIT license.
 
 | Neonika file | Adapted surface |
 | --- | --- |
 | `src/indexer/memoryIndexActivity.ts` | Redacted live-indexer activity snapshots |
-| `src/harness/redaction.ts` | Vendor token, PEM and linear redaction rules |
+| `src/harness/redaction.ts` | Vendor token, PEM and linear redaction rules; bounded snapshot tail |
 | `src/indexer/summaryQualityCli.ts` | Callable summary-quality entry point |
 | `src/doctor/serviceAudit.ts` | Read-only service audit snapshot and Doctor row |
 | `src/doctor/serviceAuditRuntime.ts` | Crash-loop and restart-rate verdict rules |
@@ -51,6 +51,24 @@ repository's MIT license.
 | `src/harness/codexAppServerHarness.ts` | Thread and turn scoping, turn-state and activity reporting |
 | `src/harness/threadRun.ts` | Turn id on projected errors |
 | `src/harness/types.ts` | Harness turn-state and activity callbacks |
+| `src/gateway/hostAllowlist.ts` | Gateway Host allowlist against DNS rebinding |
+| `src/text/fileTail.ts` | Bounded tail read of regular files |
+| `src/missionControl/operatorKeyValues.ts` | Fail-closed credential key/value scan for operator views |
+| `src/missionControl/operatorText.ts` | Operator view redaction |
+| `src/missionControl/operatorRoutes.ts` | Loopback-only operator view routes |
+| `src/missionControl/approvalInbox.ts` | Read-only approval inbox over delivery, runner-service, node-action and plan stores |
+| `src/missionControl/logTail.ts` | Runtime and node-runner log tail with stale detection |
+| `src/missionControl/logSourceServices.ts` | Log source service states from the service audit |
+| `src/nodes/neonNodeDeviceOverview.ts` | Device and pairing overview with bounded poll tail |
+| `src/nodes/neonNodeDeviceSessions.ts` | Device session authority reader |
+| `ui/src/ui/views/approvals.ts` | Approvals view |
+| `ui/src/ui/views/devices.ts` | Devices view |
+| `ui/src/ui/views/logs.ts` | Log tail view |
+| `ui/src/ui/views/usage.ts` | Usage view with token breakdowns |
+| `ui/src/ui/format.ts` | Locale-aware number, date and relative time formatting |
+| `ui/src/i18n/lib/translate.ts` | Fallback and plural translation helpers |
+| `ui/src/i18n/locales/en.ts`, `ui/src/i18n/locales/de.ts` | Operator view strings |
+| `ui/src/styles/views.css` | Operator view styles |
 | `test/memory-index-activity.test.ts` | Memory activity coverage |
 | `test/memory-maintenance-gate.test.ts` | Maintenance gate coverage |
 | `test/neon-memory-db-open.test.ts` | SQLite policy coverage |
@@ -60,6 +78,9 @@ repository's MIT license.
 | `test/run-stall-watchdog.test.ts` | Stall watchdog coverage |
 | `test/service-audit.test.ts` | Service audit coverage |
 | `test/fixtures/service-audit-fixtures.ts` | Neutral launchd and systemd fixtures |
+| `test/mission-control-operator-views.test.ts` | Operator view, host allowlist and log tail coverage |
+| `test/mission-control-operator-text.test.ts` | Operator redaction coverage |
+| `ui/src/ui/views/operator-views.test.ts` | Operator view rendering coverage |
 | `test/summary-quality-cli.test.ts` | Summary CLI coverage |
 
 ## Matt Pocock Skills

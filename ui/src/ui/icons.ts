@@ -43,6 +43,9 @@ const PHOSPHOR = {
   clock: "clock",
   users: "users",
   cloud: "cloud",
+  sealCheck: "seal-check",
+  devices: "devices",
+  play: "play",
 } as const satisfies Record<string, string>;
 
 export type IconName = keyof typeof PHOSPHOR;
