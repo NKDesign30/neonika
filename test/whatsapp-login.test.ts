@@ -130,6 +130,42 @@ describe("Neonika WhatsApp linked-device login", () => {
     }
   });
 
+  it("finishes the credential save Baileys emits after open before returning", async () => {
+    const configRoot = join(tmpdir(), `neonika-whatsapp-late-save-${process.pid}-${Date.now()}`);
+    let saveCount = 0;
+    try {
+      await runNeonSetup({
+        configRoot,
+        whatsapp: { enabled: true, ownerPeerId: "+15551234567" }
+      });
+      const paths = resolveNeonSetupPaths(configRoot);
+      const runtime = createRestartingRuntime(
+        paths.whatsappAuthPath,
+        () => {
+          saveCount += 1;
+        },
+        20
+      );
+      const result = await runNeonWhatsAppLogin({
+        configRoot,
+        loadRuntime: () => Promise.resolve(runtime),
+        showQr: () => undefined,
+        timeoutMs: 1_000
+      });
+
+      // One save on the first socket, three on the second; the last one is
+      // emitted after `open` and must be on disk when the login returns.
+      assert.equal(result.state, "linked");
+      assert.equal(saveCount, 4);
+      const credentials = JSON.parse(
+        await readFile(join(paths.whatsappAuthPath, "creds.json"), "utf8")
+      ) as Record<string, unknown>;
+      assert.equal(typeof credentials, "object");
+    } finally {
+      await rm(configRoot, { force: true, recursive: true });
+    }
+  });
+
   it("verifies a QR session that never sets the pairing-code registration flag", async () => {
     const configRoot = join(tmpdir(), `neonika-whatsapp-qr-flag-${process.pid}-${Date.now()}`);
     let saveCount = 0;
@@ -364,7 +400,11 @@ async function writeFakeCredentials(authPath: string, paired: boolean): Promise<
  * final creds.update`. The account identity only appears after the restart,
  * and `registered` stays false throughout, exactly as the real QR path behaves.
  */
-function createRestartingRuntime(authPath: string, onSave: () => void = () => undefined): INeonBaileysRuntime {
+function createRestartingRuntime(
+  authPath: string,
+  onSave: () => void = () => undefined,
+  saveDelayMs = 0
+): INeonBaileysRuntime {
   let socketCount = 0;
   let paired = false;
   return {
@@ -372,6 +412,9 @@ function createRestartingRuntime(authPath: string, onSave: () => void = () => un
       Promise.resolve({
         state: { private: true },
         saveCreds: async () => {
+          if (saveDelayMs > 0) {
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, saveDelayMs));
+          }
           await writeFakeCredentials(authPath, paired);
           onSave();
         }

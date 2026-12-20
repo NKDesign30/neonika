@@ -82,6 +82,10 @@ export async function runNeonWhatsAppLogin(
   });
   const restoreLogGuard = installNeonWhatsAppLibsignalLogGuard();
   const sockets: INeonWhatsAppSocket[] = [];
+  // Baileys can emit `creds.update` after `open` was verified. Its save is still
+  // queued when the login settles, so the queue is drained before the session
+  // lock goes back: nothing may write creds.json once this function returns.
+  let credentialSaveQueue: Promise<void> = Promise.resolve();
   try {
     const runtime = await (options.loadRuntime ?? loadNeonWhatsAppRuntime)();
     const auth = await runtime.useMultiFileAuthState(paths.whatsappAuthPath);
@@ -94,7 +98,6 @@ export async function runNeonWhatsAppLogin(
     let qrShown = false;
     let transportRestarts = 0;
     let activeSocket: INeonWhatsAppSocket | undefined;
-    let credentialSaveQueue: Promise<void> = Promise.resolve();
     let credentialSaveFailed = false;
     const timeoutMs = options.timeoutMs ?? 120_000;
     return await new Promise<INeonWhatsAppLoginResult>((resolveLogin, rejectLogin) => {
@@ -210,6 +213,7 @@ export async function runNeonWhatsAppLogin(
     for (const socket of sockets) {
       closeNeonWhatsAppSocket(socket);
     }
+    await credentialSaveQueue;
     restoreLogGuard();
     await sessionLock.release();
   }
