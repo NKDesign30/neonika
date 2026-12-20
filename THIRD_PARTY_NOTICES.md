@@ -20,6 +20,7 @@ repository's MIT license.
 | --- | --- |
 | `ui/src/ui/views/sites.ts` | Sites reach and analytics view |
 | `ui/src/ui/views/workboard.ts` | Workboard pagination and replay detail |
+| `src/gateway/neonSites.ts` | Public-safe Sites projection |
 | `ui/src/ui/components/run-detail.ts` | Shared terminal-run detail overlay |
 | `ui/src/ui/components/run-detail.test.ts` | Run-detail tests |
 | `ui/src/styles/app.css` | Workboard detail overlay styles |
@@ -92,7 +93,7 @@ NK Design; included with owner permission under this repository's MIT license.
 | `ui/src/ui/views/cron.ts` | Cron view with zone, local next run, prompt preview, agent, active hours, quiet flag, failures, pause and proposals |
 | `ui/src/ui/format.ts` | Locale-aware number, date and relative time formatting |
 | `ui/src/i18n/lib/translate.ts` | Fallback and plural translation helpers |
-| `ui/src/i18n/locales/en.ts`, `ui/src/i18n/locales/de.ts` | Operator view strings |
+| `ui/src/i18n/locales/en.ts`, `ui/src/i18n/locales/de.ts` | Operator view and cron view strings |
 | `ui/src/styles/views.css` | Operator view styles |
 | `test/memory-index-activity.test.ts` | Memory activity coverage |
 | `test/memory-maintenance-gate.test.ts` | Maintenance gate coverage |
@@ -104,11 +105,16 @@ NK Design; included with owner permission under this repository's MIT license.
 | `test/redaction-linear-rules.test.ts` | Linear rule and backtracking coverage |
 | `test/redaction-vendor-tokens.test.ts` | Vendor token coverage |
 | `test/run-stall-watchdog.test.ts` | Stall watchdog coverage |
+| `test/app-server-harness.test.ts` | Turn scoping, turn-state and activity cases |
+| `test/discord-progress-card.test.ts` | Elapsed-minute and stall-notice cases |
 | `test/service-audit.test.ts` | Service audit coverage |
 | `test/fixtures/service-audit-fixtures.ts` | Neutral launchd and systemd fixtures |
 | `test/mission-control-operator-views.test.ts` | Operator view, host allowlist and log tail coverage |
 | `test/mission-control-operator-text.test.ts` | Operator redaction coverage |
 | `test/cron-daemon-status-panel.test.ts` | Cron status fields, run state and prompt redaction coverage |
+| `test/scheduled-turn-cards.test.ts` | Schedule card activation and dismissal coverage |
+| `test/scheduled-turn-proposals.test.ts` | Schedule proposal limits and marker coverage |
+| `test/scheduled-run-context.test.ts` | Scheduled runs in the chat context coverage |
 | `ui/src/ui/views/operator-views.test.ts` | Operator view rendering coverage |
 | `ui/src/ui/views/cron.test.ts` | Cron view rendering coverage |
 | `test/slack-channel-dispatch.test.ts` | Slack dispatch and reply format coverage |

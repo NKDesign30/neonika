@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime tests for Neonika (turn scoping, turn-state and activity cases).
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

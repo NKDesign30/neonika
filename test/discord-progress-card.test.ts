@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime tests for Neonika (elapsed-minute and stall-notice cases).
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 

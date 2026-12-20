@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika (the schedule card as the one reply message).
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import type { INeonOutboundSendResult, INeonOutboundSender } from "./outboundSender.js";
 import type { INeonDeliveryQueueTarget } from "./deliveryQueue.js";
 import type { TNeonOutboundStage } from "../core/cutover.js";

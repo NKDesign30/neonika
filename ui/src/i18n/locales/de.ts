@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika (operator view and cron view strings).
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import type { TranslationMap } from "../lib/types.js";
 
 // Deutsch — mit Umlauten, keine ae/oe/ue-Ersatzschreibweisen.
