@@ -454,7 +454,8 @@ node dist/src/cli.js cron-add review at:2027-03-28T09:00 Quarter review
 ```
 
 A cron expression runs on the wall clock of its zone, also across a DST change;
-`at:` runs once and is then done. Without `--tz` the zone is
+`at:` runs once and is then done. `--active-hours` applies to cron expressions
+only; `cron-add` refuses it with `at:` or `every-`. Without `--tz` the zone is
 `NEON_CRON_TIME_ZONE`, else UTC. Jobs stored before zones existed keep their
 UTC schedule. `cron-next-run "<expr>" --tz <zone>` previews the next runs.
 

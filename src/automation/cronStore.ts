@@ -550,14 +550,16 @@ function resolveScheduleInput(
   if (parsed.kind === "invalid") {
     return { ok: false, reason: parsed.reason };
   }
+  // Only cron expressions honour active hours; storing them on a one-shot or
+  // an interval would promise a window the daemon ignores.
+  if (zone.activeHours && parsed.kind !== "cron") {
+    return { ok: false, reason: "active hours apply to cron expressions only" };
+  }
   if (parsed.kind === "at") {
     const minuteMs = Math.floor(parsed.atMs / 60_000) * 60_000;
     return minuteMs > nowMs
       ? { ok: true, value: `${atPrefix}${new Date(minuteMs).toISOString()}` }
       : { ok: false, reason: `${trimmed} lies in the past` };
-  }
-  if (zone.activeHours && parsed.kind !== "cron") {
-    return { ok: false, reason: "active hours apply to cron expressions only" };
   }
   if (parsed.kind === "cron" && (zone.timeZone !== undefined || zone.activeHours !== undefined) &&
       computeNeonNextRunAtMs(schedule, nowMs, zone) === undefined) {

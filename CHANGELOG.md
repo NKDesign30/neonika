@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `cron-add`, `cron-edit` and `cron-propose` refuse `--active-hours` on an
+  `at:` one-shot, as they already did for intervals, instead of storing hours
+  the daemon ignored while the owner's card promised them.
 - Cron: the daemon finds a job's latest missed window directly instead of
   walking every slot of the last 24 h (a zoned every-minute job took seconds per
   tick, per `/api/neon-cron` poll and per Doctor run) and skips disabled jobs.

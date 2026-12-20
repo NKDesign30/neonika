@@ -141,6 +141,7 @@ describe("Cron store: scheduled-turn fields", () => {
     assert.match(reject({ schedule: "at:2027-03-20T09:00", timeZone: berlin }), /past/u);
     assert.match(reject({ schedule: "at:2027-03-28T02:30", timeZone: berlin }), /does not exist/u);
     assert.match(reject({ schedule: "every-1h", activeHours: "08:00-18:00" }), /cron expression/u);
+    assert.match(reject({ schedule: "at:2027-04-01T20:00", timeZone: berlin, activeHours: "09:00-17:00" }), /cron expression/u);
     assert.match(reject({ schedule: "30 7 * * *", activeHours: "8-18" }), /HH:MM-HH:MM/u);
     assert.match(reject({ schedule: "0 3 * * *", timeZone: berlin, activeHours: "08:00-18:00" }), /no upcoming run/u);
     assert.match(reject({ schedule: "30 7 * * *", agentId: "nobody" }), /agent/u);
