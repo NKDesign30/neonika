@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import type { ICodexAppServerClient } from "./appServerProtocol.js";
 import { createHash } from "node:crypto";
 
@@ -87,6 +90,9 @@ async function runCodexAppServerHarnessTurn(
   let completionFailure: string | undefined;
   let lifecycleTrackedRunId: string | undefined;
   let lifecycleStartAttempted = false;
+  // One app-server connection is shared by concurrent runs; only this run's
+  // thread may fill, fail or keep alive this turn.
+  let activeThreadId: string | undefined;
   const trackLifecycleRun = (threadId: string, turnId: string): void => {
     if (!input.runId || !options.inFlightRuns || lifecycleStartAttempted) {
       return;
@@ -112,12 +118,77 @@ async function runCodexAppServerHarnessTurn(
   const reasoningBuffers = new Map<string, string>();
   const REASONING_BUFFER_TAIL_CHARS = 400;
   const REASONING_DETAIL_CHARS = 120;
+  // A thread can still carry an older turn, e.g. one interrupted by the stall
+  // watchdog that finishes late. None of its notifications (deltas, items,
+  // completion, errors) may fill, end or keep alive this turn, so everything
+  // carrying a turn id waits until this turn's own id is known.
+  const MAX_HELD_TURN_EVENTS = 500;
+  let ownTurnId: string | undefined;
+  let turnStartRequested = false;
+  const heldTurnEvents: Array<{
+    readonly projected: TCodexRunEvent;
+    readonly threadScoped: boolean;
+    readonly turnId: string;
+  }> = [];
+  const releaseHeldTurnEvents = (): void => {
+    for (const held of heldTurnEvents.splice(0)) {
+      if (held.turnId === ownTurnId) {
+        applyProjected(held.projected, held.threadScoped);
+      }
+    }
+  };
+  // Liveness for the stall watchdog: reported to the caller without any gate,
+  // and to the in-flight registry while it tracks this run.
+  const markActivity = (): void => {
+    input.onActivity?.();
+    if (lifecycleTrackedRunId) {
+      options.inFlightRuns?.recordActivity(lifecycleTrackedRunId);
+    }
+  };
   const unsubscribe = lease.client.subscribe((notification) => {
-    let projected = projectCodexNotification(notification);
+    const params = notification.params;
+    let threadScoped = false;
+    let paramsTurnId: string | undefined;
+    if (params && typeof params === "object" && !Array.isArray(params)) {
+      const notificationThreadId = params["threadId"];
+      if (typeof notificationThreadId === "string" && notificationThreadId !== activeThreadId) {
+        return;
+      }
+      threadScoped = typeof notificationThreadId === "string";
+      const rawTurnId = params["turnId"];
+      paramsTurnId = typeof rawTurnId === "string" ? rawTurnId : undefined;
+    }
+    const projected = projectCodexNotification(notification);
 
+    const eventTurnId = readCodexRunEventTurnId(projected) ?? paramsTurnId;
+    if (eventTurnId !== undefined && eventTurnId !== ownTurnId) {
+      if (ownTurnId !== undefined) {
+        return;
+      }
+      if (projected.type === "turn.started" && turnStartRequested) {
+        ownTurnId = eventTurnId;
+        input.onTurnState?.({ state: "started", threadId: projected.threadId, turnId: eventTurnId });
+        applyProjected(projected, threadScoped);
+        releaseHeldTurnEvents();
+        return;
+      }
+      heldTurnEvents.push({ projected, threadScoped, turnId: eventTurnId });
+      if (heldTurnEvents.length > MAX_HELD_TURN_EVENTS) {
+        heldTurnEvents.shift();
+      }
+      return;
+    }
+
+    applyProjected(projected, threadScoped);
+  });
+
+  function applyProjected(incoming: TCodexRunEvent, threadScoped: boolean): void {
+    let projected = incoming;
     if (projected.type === "reasoning.delta") {
       const merged = `${reasoningBuffers.get(projected.itemId) ?? ""}${projected.text}`;
       reasoningBuffers.set(projected.itemId, merged.slice(-REASONING_BUFFER_TAIL_CHARS));
+      // Reasoning streams without harness events; it is still turn progress.
+      markActivity();
       return;
     }
 
@@ -147,12 +218,16 @@ async function runCodexAppServerHarnessTurn(
       trackLifecycleRun(projected.threadId, projected.turnId);
     }
 
-    if (lifecycleTrackedRunId && projected.type !== "unknown") {
-      options.inFlightRuns?.recordActivity(lifecycleTrackedRunId);
+    // Unprojected notifications of this thread (command output deltas, plan
+    // and diff updates, token usage) are progress too; account-wide ones are not.
+    if (projected.type !== "unknown" || threadScoped) {
+      markActivity();
     }
-  });
+  }
 
   try {
+    // Thread start/resume never carries the user's request to the model.
+    input.onTurnState?.({ state: "preparing" });
     await lease.client.initialize();
     const model = options.model ?? persistedBinding?.model;
     const baseInstructions = buildBaseInstructions(
@@ -189,6 +264,7 @@ async function runCodexAppServerHarnessTurn(
       ...(resumeThreadId ? { existingThreadId: resumeThreadId } : {}),
       ...(model ? { model } : {})
     });
+    activeThreadId = thread.threadId;
 
     await persistThreadBinding(options.projectRoot, {
       sessionKey,
@@ -202,6 +278,8 @@ async function runCodexAppServerHarnessTurn(
       ...(persistedBinding ? { createdAt: persistedBinding.createdAt } : {})
     });
 
+    turnStartRequested = true;
+    input.onTurnState?.({ state: "requested" });
     const turn = await startCodexTurn({
       client: lease.client,
       threadId: thread.threadId,
@@ -213,6 +291,11 @@ async function runCodexAppServerHarnessTurn(
       ...(options.effort ? { effort: options.effort } : {})
     });
 
+    if (ownTurnId === undefined) {
+      ownTurnId = turn.turnId;
+      input.onTurnState?.({ state: "started", threadId: thread.threadId, turnId: turn.turnId });
+      releaseHeldTurnEvents();
+    }
     trackLifecycleRun(thread.threadId, turn.turnId);
 
     const finalStatus = await waitForTurnCompletion({
@@ -228,7 +311,9 @@ async function runCodexAppServerHarnessTurn(
 
     recordHarnessEvent(events, { kind: "final", text: finalText }, input.onEvent);
 
-    return finalizeResult(sessionKey, input, events, finalText);
+    // An interrupted turn (Stop, stall watchdog) is no answer, even when its
+    // completion beat the local abort check.
+    return finalizeResult(sessionKey, input, events, finalText, finalStatus === "interrupted");
   } catch (error) {
     if (input.abortSignal?.aborted) {
       const message = "Codex app-server turn interrupted by local abort signal.";
@@ -249,6 +334,20 @@ async function runCodexAppServerHarnessTurn(
     }
     unsubscribe();
     await lease.release();
+  }
+}
+
+// turn/started, turn/completed and agent message deltas carry the turn id in
+// their projection; other turn-scoped notifications carry a top-level `turnId`.
+function readCodexRunEventTurnId(projected: TCodexRunEvent): string | undefined {
+  switch (projected.type) {
+    case "turn.started":
+    case "turn.completed":
+    case "assistant.delta":
+    case "error":
+      return projected.turnId;
+    default:
+      return undefined;
   }
 }
 
