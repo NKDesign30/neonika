@@ -22,6 +22,8 @@ export const sl: TranslationMap = {
     config: "Nastavitve",
     channels: "Kanali",
     logs: "Dnevniki",
+    approvals: "Odobritve",
+    devices: "Naprave",
   },
   common: {
     refresh: "Osveži",

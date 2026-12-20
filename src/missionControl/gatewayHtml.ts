@@ -76,7 +76,13 @@ export interface INeonMissionControlHtmlOptions {
 
 const neonMissionControlViewSet = new Set<string>(neonMissionControlViewNames);
 
+// Path segments that resolve to a server-rendered view. The operator views
+// (approvals, devices) exist only in the control UI; their paths must still
+// route here so the built SPA is served, and without a build they fall back to
+// the nearest server view.
 const legacyMissionControlViewAliases: Readonly<Record<string, TNeonMissionControlView>> = {
+  approvals: "activity",
+  devices: "nodes",
   cutover: "usage",
   doctor: "cron",
   gateway: "overview",

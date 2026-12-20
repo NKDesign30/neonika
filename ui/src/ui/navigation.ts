@@ -19,7 +19,9 @@ export type Tab =
   | "transcript"
   | "config"
   | "channels"
-  | "logs";
+  | "logs"
+  | "approvals"
+  | "devices";
 
 export interface NavItem {
   readonly id: Tab;
@@ -34,13 +36,15 @@ export interface NavGroup {
 
 // Four zones along the operator's questions (Mobbin-evidenced IA, 2026-07-26):
 // "Was passiert gerade?" / "Was läuft, was steht an?" / "Läuft alles?" /
-// configuration. Same 17 tabs, regrouped — no route changes.
+// configuration. Approvals sit with "now" (they wait on the operator), devices
+// next to nodes.
 export const NAV_GROUPS: readonly NavGroup[] = [
   {
     label: "Now",
     items: [
       { id: "overview", name: "Overview", icon: "barChart" },
       { id: "activity", name: "Activity", icon: "activity" },
+      { id: "approvals", name: "Approvals", icon: "sealCheck" },
       { id: "chat", name: "Chat", icon: "messageSquare" },
     ],
   },
@@ -60,6 +64,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
       { id: "cron", name: "Cron", icon: "loader" },
       { id: "usage", name: "Usage", icon: "coins" },
       { id: "nodes", name: "Nodes", icon: "monitor" },
+      { id: "devices", name: "Devices", icon: "devices" },
       { id: "logs", name: "Logs", icon: "scrollText" },
     ],
   },
@@ -93,6 +98,8 @@ const TAB_TITLES: Record<Tab, string> = {
   config: "Settings",
   channels: "Channels",
   logs: "Logs",
+  approvals: "Approvals",
+  devices: "Devices",
 };
 
 const ALL_TABS = NAV_GROUPS.flatMap((g) => g.items.map((i) => i.id));

@@ -448,7 +448,16 @@ export interface IRedactSnapshotTextOptions {
 // of truth for the previously-duplicated redactIndexerText/redactActivityText
 // helpers; each call site passes its own previewLimit to keep byte-identical output.
 export function redactSnapshotText(value: string, options: IRedactSnapshotTextOptions): string {
-  const redacted = redactText(value).replace(SNAPSHOT_PATH_PATTERN, "$1[REDACTED_PATH]").trim();
+  return boundRedactedSnapshotText(redactText(value), options);
+}
+
+/**
+ * The path strip, trim and length bound of redactSnapshotText for text that
+ * already went through redactText, so a caller with its own pass in between
+ * (the Mission Control operator views) does not run every rule twice.
+ */
+export function boundRedactedSnapshotText(alreadyRedacted: string, options: IRedactSnapshotTextOptions): string {
+  const redacted = alreadyRedacted.replace(SNAPSHOT_PATH_PATTERN, "$1[REDACTED_PATH]").trim();
 
   if (redacted.length <= options.previewLimit) {
     return redacted;

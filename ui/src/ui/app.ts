@@ -25,6 +25,8 @@ import "./views/dreams.js";
 import "./views/indexer.js";
 import "./views/transcript.js";
 import "./views/workboard.js";
+import "./views/approvals.js";
+import "./views/devices.js";
 import "./views/placeholder.js";
 
 // Root of Neonika Mission Control: owns route/theme/locale state and composes the
@@ -142,6 +144,10 @@ export class NeonControlApp extends LitElement {
         return html`<neon-transcript></neon-transcript>`;
       case "workboard":
         return html`<neon-workboard></neon-workboard>`;
+      case "approvals":
+        return html`<neon-approvals></neon-approvals>`;
+      case "devices":
+        return html`<neon-devices></neon-devices>`;
       default:
         return html`<neon-placeholder .tab=${this.tab}></neon-placeholder>`;
     }

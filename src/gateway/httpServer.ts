@@ -68,6 +68,8 @@ import {
   type INeonChatSendInput
 } from "./chatSend.js";
 import { createNeonDeliveryQueueSnapshot, recordNeonDeliveryApproval } from "./deliveryQueue.js";
+import { resolveNeonGatewayHostPolicy } from "./hostAllowlist.js";
+import { resolveNeonOperatorViewResponse } from "../missionControl/operatorRoutes.js";
 import { authorizeNeonHttpMutation } from "./httpMutationAuth.js";
 import { createDryRunHarness } from "../harness/dryRunHarness.js";
 import {
@@ -252,7 +254,12 @@ export function createNeonGatewayHttpServer(options: INeonGatewayHttpServerOptio
   if (liveIndexDaemon.enabled) {
     void liveIndexDaemon.start();
   }
+  const hostPolicy = resolveNeonGatewayHostPolicy();
   const server = createServer((request, response) => {
+    if (!hostPolicy.allows(request.headers.host)) {
+      writeJson(response, 421, { error: "host-not-allowed" });
+      return;
+    }
     void handleGatewayRequest(options, runtime, liveIndexDaemon, request, response);
   });
   const webSocketHandle = attachNeonGatewayWebSocketServer(server, {
@@ -525,6 +532,12 @@ async function handleGatewayRequest(
   };
 
   try {
+    const operatorView = await resolveNeonOperatorViewResponse(context);
+    if (operatorView) {
+      writeJson(response, operatorView.statusCode, operatorView.payload);
+      return;
+    }
+
     if (requestUrl.pathname === "/api/neon-gateway/status") {
       await handleGatewayStatus(context);
       return;

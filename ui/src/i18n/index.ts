@@ -6,5 +6,5 @@ export {
   isSupportedLocale,
   resolveNavigatorLocale,
 } from "./lib/registry.js";
-export { i18n, t } from "./lib/translate.js";
+export { i18n, t, tCount, tOr } from "./lib/translate.js";
 export { I18nController } from "./lib/lit-controller.js";

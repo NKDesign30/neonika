@@ -1167,11 +1167,13 @@ export {
 export {
   createNeonNodeDeviceSessionSnapshot,
   openNeonNodeDeviceSession,
+  readNeonNodeDeviceSessionAuthority,
   readNeonNodeDeviceSessionRecords,
   renderNeonNodeDeviceSessionReport,
   resolveNeonNodeDeviceSessionPaths,
   verifyNeonNodeDeviceSessionSecret,
   type INeonNodeDeviceSessionActionPolicy,
+  type INeonNodeDeviceSessionAuthority,
   type INeonNodeDeviceSessionBlockedScope,
   type INeonNodeDeviceSessionHandshakeInput,
   type INeonNodeDeviceSessionHandshakeResult,
@@ -1189,6 +1191,16 @@ export {
   type TNeonNodeDeviceSessionSnapshotState,
   type TNeonNodeDeviceSessionState
 } from "./nodes/neonNodeDeviceSessions.js";
+export {
+  createNeonNodeDeviceOverviewSnapshot,
+  type ICreateNeonNodeDeviceOverviewOptions,
+  type INeonNodeDeviceContactWindow,
+  type INeonNodeDeviceOverviewDevice,
+  type INeonNodeDeviceOverviewSession,
+  type INeonNodeDeviceOverviewSnapshot,
+  type TNeonNodeDeviceContactWindowState,
+  type TNeonNodeDeviceOverviewState
+} from "./nodes/neonNodeDeviceOverview.js";
 export {
   createNeonNodesSnapshot,
   renderNeonNodesReport,
@@ -1460,9 +1472,10 @@ export {
   type IClaudeStreamTransport,
   type TClaudeProcessSpawn
 } from "./harness/claudeStreamTransport.js";
-export { redactHarnessEvent, redactSnapshotText, redactText } from "./harness/redaction.js";
+export { boundRedactedSnapshotText, redactHarnessEvent, redactSnapshotText, redactText } from "./harness/redaction.js";
 export type { IRedactSnapshotTextOptions } from "./harness/redaction.js";
 export { sliceUtf16Safe, truncateUtf16Safe } from "./text/utf16Safe.js";
+export { readFileTailLines, type IReadFileTailOptions, type TFileTailResult } from "./text/fileTail.js";
 export { deriveCodexSessionKey, hashWorkspace } from "./harness/sessionKey.js";
 export {
   CodexAppServerClientPool,
@@ -2406,6 +2419,11 @@ export {
   type TNeonHttpMutationAuthState
 } from "./gateway/httpMutationAuth.js";
 export {
+  NEON_GATEWAY_ALLOWED_HOST_ENV,
+  resolveNeonGatewayHostPolicy,
+  type INeonGatewayHostPolicy
+} from "./gateway/hostAllowlist.js";
+export {
   NEON_GATEWAY_EVENT_STREAM_HEARTBEAT_MS,
   createNeonGatewayRuntimeController,
   formatNeonGatewayEventStreamFrame,
@@ -2579,6 +2597,52 @@ export {
   type INeonHeartbeatDaemonStatusAgent,
   type INeonHeartbeatDaemonStatusSnapshot
 } from "./missionControl/heartbeatDaemonStatusPanel.js";
+export {
+  createNeonApprovalInboxSnapshot,
+  type ICreateNeonApprovalInboxOptions,
+  type INeonApprovalInboxItem,
+  type INeonApprovalInboxSnapshot,
+  type INeonApprovalInboxSourceStatus,
+  type TNeonApprovalItemState,
+  type TNeonApprovalSource,
+  type TNeonApprovalSourceState
+} from "./missionControl/approvalInbox.js";
+export {
+  NEON_LOG_SOURCES,
+  NEON_LOG_TAIL_DEFAULT_LINES,
+  NEON_LOG_TAIL_MAX_LINES,
+  NEON_LOG_STALE_AFTER_MS,
+  createDefaultNeonLogTailRuntime,
+  createNeonLogCatalogSnapshot,
+  isNeonLogServiceId,
+  parseNeonLogTailLines,
+  readNeonLogTail,
+  type INeonLogCatalogEntry,
+  type INeonLogCatalogSnapshot,
+  type INeonLogSourceSummary,
+  type INeonLogTailLine,
+  type INeonLogTailRuntime,
+  type INeonLogTailSnapshot,
+  type TNeonLogLevel,
+  type TNeonLogServiceId,
+  type TNeonLogStream,
+  type TNeonLogTailUnavailableReason
+} from "./missionControl/logTail.js";
+export {
+  projectNeonLogServiceStates,
+  readNeonLogServiceStates,
+  type INeonLogServiceStates,
+  type TNeonLogServiceAudit,
+  type TNeonLogServiceRole,
+  type TNeonLogServiceState
+} from "./missionControl/logSourceServices.js";
+export {
+  resolveNeonOperatorViewResponse,
+  type INeonOperatorViewRequest,
+  type INeonOperatorViewResponse
+} from "./missionControl/operatorRoutes.js";
+export { redactNeonOperatorKeyValues } from "./missionControl/operatorKeyValues.js";
+export { redactNeonOperatorText } from "./missionControl/operatorText.js";
 export {
   NEON_BLOCKED_ROW_READINESS,
   createNeonBlockedRowReadinessSnapshot,

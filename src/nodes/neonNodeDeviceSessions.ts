@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { createHash, randomBytes } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -112,14 +115,19 @@ export interface IReadNeonNodeDeviceSessionsOptions {
   readonly canaryTokenSnapshot?: INeonNodePairingCanaryTokenSnapshot;
 }
 
-export interface INeonNodeDeviceSessionSnapshot {
-  readonly state: TNeonNodeDeviceSessionSnapshotState;
+/** Session state read from the session store alone, without pairing tokens. */
+export interface INeonNodeDeviceSessionAuthority {
   readonly generatedAt: string;
-  readonly canaryTokens: INeonNodePairingCanaryTokenSnapshot;
   readonly policy: INeonNodeDeviceSessionPolicy;
   readonly sessions: readonly INeonNodeDeviceSessionSummary[];
-  readonly totals: INeonNodeDeviceSessionTotals;
+  readonly totals: Omit<INeonNodeDeviceSessionTotals, "activeCanaryTokens">;
   readonly source: INeonNodeDeviceSessionPaths;
+}
+
+export interface INeonNodeDeviceSessionSnapshot extends INeonNodeDeviceSessionAuthority {
+  readonly state: TNeonNodeDeviceSessionSnapshotState;
+  readonly canaryTokens: INeonNodePairingCanaryTokenSnapshot;
+  readonly totals: INeonNodeDeviceSessionTotals;
 }
 
 const sessionFile = "node-device-sessions.jsonl";
@@ -226,21 +234,39 @@ export async function createNeonNodeDeviceSessionSnapshot(
   options: IReadNeonNodeDeviceSessionsOptions = {}
 ): Promise<INeonNodeDeviceSessionSnapshot> {
   const now = options.now ?? (() => new Date());
-  const [records, canaryTokens] = await Promise.all([
-    readNeonNodeDeviceSessionRecords(projectRoot, options),
+  const [authority, canaryTokens] = await Promise.all([
+    readNeonNodeDeviceSessionAuthority(projectRoot, options),
     options.canaryTokenSnapshot ?? createNeonNodePairingCanaryTokenSnapshot(projectRoot, { now })
   ]);
-  const generatedAt = now();
-  const sessions = summarizeDeviceSessions(records, generatedAt);
-  const totals = summarizeDeviceSessionTotals(sessions, canaryTokens);
+  const totals = { ...authority.totals, activeCanaryTokens: canaryTokens.totals.active };
 
   return {
+    ...authority,
     state: totals.active > 0 ? "active" : canaryTokens.totals.active > 0 ? "ready" : "locked",
-    generatedAt: generatedAt.toISOString(),
     canaryTokens,
+    totals
+  };
+}
+
+/** Operational session state; does not depend on pairing dashboards or cutover history. */
+export async function readNeonNodeDeviceSessionAuthority(
+  projectRoot: string,
+  options: Pick<IReadNeonNodeDeviceSessionsOptions, "maxSessions" | "now"> = {}
+): Promise<INeonNodeDeviceSessionAuthority> {
+  const records = await readNeonNodeDeviceSessionRecords(projectRoot, options);
+  const generatedAt = (options.now ?? (() => new Date()))();
+  const sessions = summarizeDeviceSessions(records, generatedAt);
+
+  return {
+    generatedAt: generatedAt.toISOString(),
     policy: createDeviceSessionPolicy(),
     sessions,
-    totals,
+    totals: {
+      sessions: sessions.length,
+      active: sessions.filter((session) => session.state === "active").length,
+      expired: sessions.filter((session) => session.state === "expired").length,
+      blockedScopes: sessions.reduce((total, session) => total + session.blockedScopes.length, 0)
+    },
     source: resolveNeonNodeDeviceSessionPaths(projectRoot)
   };
 }
@@ -439,19 +465,6 @@ function summarizeDeviceSessions(
     ...record,
     state: Date.parse(record.expiresAt) > now.getTime() ? "active" : "expired"
   }));
-}
-
-function summarizeDeviceSessionTotals(
-  sessions: readonly INeonNodeDeviceSessionSummary[],
-  canaryTokens: INeonNodePairingCanaryTokenSnapshot
-): INeonNodeDeviceSessionTotals {
-  return {
-    sessions: sessions.length,
-    active: sessions.filter((session) => session.state === "active").length,
-    expired: sessions.filter((session) => session.state === "expired").length,
-    activeCanaryTokens: canaryTokens.totals.active,
-    blockedScopes: sessions.reduce((total, session) => total + session.blockedScopes.length, 0)
-  };
 }
 
 async function readJsonlFile<T>(path: string, parseRecord: (value: unknown) => T | undefined): Promise<readonly T[]> {
