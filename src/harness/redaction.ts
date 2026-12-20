@@ -242,16 +242,25 @@ function redactDottedTokens(value: string, shape: IDottedTokenShape): string {
 // line closes a private key within 16 KiB. Otherwise the key was cut off (tool
 // output is truncated before it is redacted): the rest of the header line goes,
 // then every following armour line (blank, `Name: value` header, base64 of at
-// least 16 characters, PGP checksum), and of a last line that starts with 16
-// base64 characters and then breaks off, the word it breaks off in. The minimum
-// keeps a one-word line of prose behind the key readable. The next END line is searched once and reused by every header before
+// least 16 characters, PGP checksum, and a shorter base64 line right behind a
+// base64 line), and of a last line that starts with 16 base64 characters and
+// then breaks off, the word it breaks off in. The minimum keeps a one-word line
+// of prose behind the key readable. Lines may carry the decoration tool output
+// adds: indentation, a line number, quote, comment or list marks in front, and
+// quotes or commas behind (`cat -n`, YAML, Markdown quotes, JSON arrays). The next END line is searched once and reused by every header before
 // it, so a run of headers without END stays linear.
 const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
 const PRIVATE_KEY_END = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/y;
 const PRIVATE_KEY_MAX_BODY = 16_384;
-const ARMOUR_HEADER_LINE = /^[A-Za-z][A-Za-z0-9-]*: /;
-const BASE64_LINE = /^(?:[A-Za-z0-9+/=]{16,}|=[A-Za-z0-9+/]{4})[ \t]*$/;
-const BASE64_PREFIX = /^[A-Za-z0-9+/=]{16,}/;
+// Decoration in front: marks, then an optional line number with its separator,
+// then marks again. Digits only count with a separator behind them, so they
+// never compete with the base64 run for the same characters.
+const LINE_DECORATION = String.raw`[ \t>#*/|"']*(?:\d+[ \t:|\u2192]+)?[ \t>#*/|"']*`;
+const LINE_TRAIL = String.raw`[ \t",;\\]*$`;
+const ARMOUR_HEADER_LINE = new RegExp(`^${LINE_DECORATION}[A-Za-z][A-Za-z0-9-]*: `);
+const BASE64_LINE = new RegExp(`^${LINE_DECORATION}(?:[A-Za-z0-9+/=]{16,}|=[A-Za-z0-9+/]{4})${LINE_TRAIL}`);
+const BASE64_TAIL_LINE = new RegExp(`^${LINE_DECORATION}[A-Za-z0-9+/=]{1,15}${LINE_TRAIL}`);
+const BASE64_PREFIX = new RegExp(`^${LINE_DECORATION}[A-Za-z0-9+/=]{16,}`);
 
 function redactPrivateKeyBlocks(value: string): string {
   const begin = new RegExp(PRIVATE_KEY_BEGIN.source, "g");
@@ -296,11 +305,14 @@ function redactPrivateKeyBlocks(value: string): string {
 
 function cutOffKeyEnd(value: string, bodyStart: number): number {
   let index = lineEnd(value, bodyStart);
+  let afterBase64 = false;
   while (index < value.length) {
     const next = value.startsWith("\r\n", index) ? index + 2 : index + 1;
     const end = lineEnd(value, next);
     const line = value.slice(next, end);
-    if (line.trim() === "" || BASE64_LINE.test(line) || ARMOUR_HEADER_LINE.test(line)) {
+    const base64: boolean = BASE64_LINE.test(line) || (afterBase64 && BASE64_TAIL_LINE.test(line));
+    if (base64 || line.trim() === "" || ARMOUR_HEADER_LINE.test(line)) {
+      afterBase64 = base64;
       index = end;
       continue;
     }
