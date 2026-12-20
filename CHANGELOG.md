@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
+Breaking: the gateway answers a peer that is not a direct loopback client only
+on protocol discovery and the node runner's device-session routes; every other
+route needs `NEON_GATEWAY_HTTP_MUTATION_TOKEN`. Reach Mission Control from
+another machine through an SSH tunnel.
+
+- Hardened redaction: vendor tokens (GitLab, Google OAuth, Stripe, SendGrid,
+  Brevo, Atlassian, ElevenLabs, npm, PyPI, Docker, Supabase, Hugging Face,
+  Tavily, Perplexity, Groq, xAI, Replicate, Telegram, Slack and Discord
+  webhooks), PEM and PGP private keys including keys cut off before their END
+  line or carrying line numbers and indentation, Digest/AWS4/OAuth parameter
+  lists, URL passwords containing `@`, `?` or `#`, folded `Bearer` headers. The
+  key=value rule no longer backtracks quadratically on long key runs.
+- WhatsApp login waits for the credential save Baileys emits after `open`
+  before it returns and releases the session lock.
+- Updated vite, undici, sharp, ws, protobufjs, music-metadata, markdown-it,
+  source-map-js and vitest to clear the open security advisories.
 - Mission Control logs view: a paused tail keeps its resume button after its
   source stopped being live, instead of hiding it and leaving polling off.
 - Documented every `NEON_SLACK_*` key, the Slack read scope of each message
