@@ -3,7 +3,6 @@
 
 import type { IncomingMessage } from "node:http";
 
-import { isLoopbackRemoteAddress } from "../gateway/httpMutationAuth.js";
 import { createNeonNodeDeviceOverviewSnapshot } from "../nodes/neonNodeDeviceOverview.js";
 import { createNeonApprovalInboxSnapshot } from "./approvalInbox.js";
 import {
@@ -18,17 +17,9 @@ import {
 // service logs. All read-only; decisions stay with the owner-checked channels
 // (Discord buttons, CLI) and no revoke path exists.
 //
-// They show service logs, device sessions and approval previews, so they
-// answer direct loopback peers only, whatever address the server binds. The
-// older device-session and delivery-queue routes carry the same material
-// (device fingerprints and the accepting operator, reply previews) and get the
-// same lock; their payload stays with the gateway handlers.
-//
-// The check reads the socket peer, not the Host header, which any client can
-// forge. A request with forwarding headers is refused too, because a local
-// reverse proxy makes its socket peer loopback. A proxy that sends none of
-// these headers is indistinguishable from a local client: do not put these
-// routes behind one.
+// They show service logs, device sessions and approval previews. Who may ask
+// is decided for every route before this point (gateway/peerAccess.ts): a
+// direct loopback client, or a remote one with the gateway token.
 
 export interface INeonOperatorViewRequest {
   readonly projectRoot: string;
@@ -41,25 +32,11 @@ export interface INeonOperatorViewResponse {
   readonly payload: unknown;
 }
 
-const proxyHintHeaders = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "via", "cf-connecting-ip", "true-client-ip"] as const;
 const operatorViewPaths: ReadonlySet<string> = new Set(["/api/neon-approvals", "/api/neon-nodes/devices", "/api/neon-logs"]);
-const loopbackOnlyPaths: ReadonlySet<string> = new Set([...operatorViewPaths, "/api/neon-nodes/device-sessions", "/api/neon-delivery/queue"]);
 
-/**
- * The answer for an operator view route, a 403 for any loopback-only route a
- * non-loopback peer asks for, or undefined when the gateway's own handler
- * should answer.
- */
+/** The answer for an operator view route, or undefined when the path is not one. */
 export async function resolveNeonOperatorViewResponse(input: INeonOperatorViewRequest): Promise<INeonOperatorViewResponse | undefined> {
   const pathname = input.requestUrl.pathname;
-  if (!loopbackOnlyPaths.has(pathname)) {
-    return undefined;
-  }
-
-  if (!isDirectLoopbackPeer(input.request)) {
-    return { statusCode: 403, payload: { error: "loopback-only" } };
-  }
-
   if (!operatorViewPaths.has(pathname)) {
     return undefined;
   }
@@ -94,9 +71,4 @@ async function resolveLogResponse(projectRoot: string, params: URLSearchParams):
   }
 
   return { statusCode: 200, payload: await readNeonLogTail(await resolveNeonLogLocations(projectRoot), { service, lines }) };
-}
-
-function isDirectLoopbackPeer(request: IncomingMessage): boolean {
-  const forwarded = proxyHintHeaders.some((header) => request.headers[header] !== undefined);
-  return !forwarded && isLoopbackRemoteAddress(request.socket.remoteAddress);
 }

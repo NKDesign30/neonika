@@ -69,6 +69,7 @@ import {
 } from "./chatSend.js";
 import { createNeonDeliveryQueueSnapshot, recordNeonDeliveryApproval } from "./deliveryQueue.js";
 import { resolveNeonGatewayHostPolicy } from "./hostAllowlist.js";
+import { decideNeonGatewayPeerAccess } from "./peerAccess.js";
 import { resolveNeonOperatorViewResponse } from "../missionControl/operatorRoutes.js";
 import { authorizeNeonHttpMutation } from "./httpMutationAuth.js";
 import { createDryRunHarness } from "../harness/dryRunHarness.js";
@@ -258,6 +259,11 @@ export function createNeonGatewayHttpServer(options: INeonGatewayHttpServerOptio
   const server = createServer((request, response) => {
     if (!hostPolicy.allows(request.headers.host)) {
       writeJson(response, 421, { error: "host-not-allowed" });
+      return;
+    }
+    const access = decideNeonGatewayPeerAccess(request, readRequestPathname(request));
+    if (!access.allowed) {
+      writeJson(response, access.statusCode, { error: access.error });
       return;
     }
     void handleGatewayRequest(options, runtime, liveIndexDaemon, request, response);
@@ -2267,6 +2273,15 @@ function parseNeonRunControlBody(value: unknown): INeonGatewayRunControlHttpRequ
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+// A URL that does not parse is no allowlisted route; the request handler answers it with 400.
+function readRequestPathname(request: IncomingMessage): string {
+  try {
+    return createRequestUrl(request)?.pathname ?? "";
+  } catch {
+    return "";
+  }
 }
 
 function createRequestUrl(request: IncomingMessage): URL | undefined {

@@ -52,10 +52,15 @@
   resuming paused jobs; an unreadable cron store or proposal file no longer
   fails `/api/neon-cron` and the Mission Control index, and `/api/neon-cron`
   reports the cursor path relative to the project root.
-- Mission Control: `/api/neon-nodes/device-sessions` and
-  `/api/neon-delivery/queue` now answer direct loopback peers only, like the
-  approvals, devices and logs views, since a LAN client could read device
-  fingerprints and reply previews with a forged `Host: 127.0.0.1`. A malformed
+- Breaking: the gateway answers a peer that is not a direct loopback client
+  only for protocol discovery, the node runner's device-session routes
+  (`transport/poll`, `transport/results`) and requests that carry
+  `NEON_GATEWAY_HTTP_MUTATION_TOKEN`; every other route, Mission Control
+  included, answers `403 loopback-only` (writes `401`). Before, any LAN client
+  could read runs, chat, device sessions, pairing token state and delivery
+  previews with a forged `Host: 127.0.0.1`, and a local reverse proxy's
+  requests passed the write check as loopback. Open Mission Control from
+  another machine through an SSH tunnel. A malformed
   `NEON_GATEWAY_ALLOWED_HOST` is named at server start and on Doctor's gateway
   row instead of failing silently with 421; ids and timestamps in the
   approvals and devices views now pass the operator redaction too.
@@ -82,8 +87,8 @@
   the turn timeout; the progress card shows elapsed minutes and stall notices.
 - Mission Control: approvals, devices, logs and usage views over live APIs; the
   gateway now answers non-loopback Host headers with 421 unless
-  `NEON_GATEWAY_ALLOWED_HOST` names the host (LAN/tailnet users and node
-  runners that reach it by LAN name must set it).
+  `NEON_GATEWAY_ALLOWED_HOST` names the host (node runners that reach it by
+  LAN name must set it).
 - Gave cron jobs an IANA time zone (default `NEON_CRON_TIME_ZONE`, else UTC),
   one-shot `at:` dates, their own prompt and agent, wall-clock active hours, a
   quiet flag, and the onboarding owner; `cron-add` takes them as flags. Zoned

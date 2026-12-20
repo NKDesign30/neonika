@@ -723,9 +723,9 @@ describe("loopback lock beyond the operator views", () => {
           assert.equal((await fetch(`${handle.url}${path}`)).status, 200, path);
         }
 
-        // A route without device or message material still answers a LAN peer.
-        const status = await dispatchFromRemotePeer(handle.server, "/api/neon-gateway/status", "203.0.113.7");
-        assert.equal(status.status, 200);
+        // Protocol discovery carries no operator data and answers a LAN peer.
+        const protocol = await dispatchFromRemotePeer(handle.server, "/api/neon-gateway/protocol", "203.0.113.7");
+        assert.equal(protocol.status, 200);
       } finally {
         await handle.close();
       }
