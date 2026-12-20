@@ -137,6 +137,10 @@ import {
   renderNeonNodeFileWriteReport,
   createNeonCutoverGateSnapshot,
   createNeonDoctorSnapshot,
+  createNeonServiceAuditSnapshot,
+  renderNeonServiceAuditReport,
+  resolveNeonServiceAuditTargets,
+  type INeonServiceAuditTargets,
   createNeonActivitySnapshot,
   createNeonAgentsSnapshot,
   createNeonChatSnapshot,
@@ -1679,6 +1683,11 @@ const commands: Record<string, ICommand> = {
   "doctor-smoke": {
     description: "Run Neonika Doctor against local Gateway state.",
     run: runDoctorSmoke
+  },
+  "service-audit": {
+    description:
+      "Read-only audit of the services Neonika installs (runtime LaunchAgent and node runner on macOS, the runtime unit in the systemd user manager on Linux): crash loops, non-executable programs, failed runs. Never restarts or edits a service. --json prints the snapshot; --config-root picks the runtime-service manifest.",
+    run: runServiceAudit
   },
   "doctor-fix-smoke": {
     description:
@@ -12366,12 +12375,28 @@ async function runNodesSmoke(): Promise<string> {
 
 async function runDoctorSmoke(): Promise<string> {
   const snapshot = await createNeonDoctorSnapshot(process.cwd(), {
-    includeMemoryStatus: true
+    includeMemoryStatus: true,
+    serviceAudit: { targets: await resolveServiceAuditCliTargets() }
   });
 
   return process.argv.includes("--explain")
     ? renderNeonDoctorExplainReport(snapshot)
     : renderNeonDoctorReport(snapshot);
+}
+
+async function runServiceAudit(): Promise<string> {
+  const snapshot = await createNeonServiceAuditSnapshot({ targets: await resolveServiceAuditCliTargets() });
+
+  return process.argv.includes("--json")
+    ? JSON.stringify(snapshot, null, 2)
+    : renderNeonServiceAuditReport(snapshot);
+}
+
+async function resolveServiceAuditCliTargets(): Promise<INeonServiceAuditTargets> {
+  return await resolveNeonServiceAuditTargets({
+    platform: platform(),
+    configRoot: resolveNeonSetupPaths(readFlagValue(process.argv.slice(3), "--config-root")).configRoot
+  });
 }
 
 async function runDoctorFixSmoke(): Promise<string> {

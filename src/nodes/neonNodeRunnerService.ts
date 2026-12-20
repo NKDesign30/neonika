@@ -312,7 +312,8 @@ interface IResolvedServiceContext {
   readonly paths: INeonNodeRunnerServicePaths;
 }
 
-const runnerServiceLabel = "com.neon.core.node-runner";
+/** launchd label of the node runner LaunchAgent; on other platforms the runner is started by hand. */
+export const NEON_NODE_RUNNER_SERVICE_LABEL = "com.neon.core.node-runner";
 const defaultGatewayUrl = "http://127.0.0.1:8797";
 const maxLogBytesDefault = 8192;
 const serviceCommandPipeIdleMs = 100;
@@ -335,7 +336,7 @@ export function resolveNeonNodeRunnerServicePaths(
   return {
     projectRoot: resolvedProjectRoot,
     cliPath: join(resolvedProjectRoot, "dist", "src", "cli.js"),
-    launchAgentPath: join(home, "Library", "LaunchAgents", `${runnerServiceLabel}.plist`),
+    launchAgentPath: join(home, "Library", "LaunchAgents", `${NEON_NODE_RUNNER_SERVICE_LABEL}.plist`),
     envPath: join(stateRoot, "node-runner.env"),
     logPath: join(stateRoot, "node-runner-service.log"),
     errorLogPath: join(stateRoot, "node-runner-service.error.log"),
@@ -378,7 +379,7 @@ export async function createNeonNodeRunnerServiceSnapshot(
   return {
     state: blockers.length === 0 ? "ready" : "blocked",
     generatedAt: context.generatedAt,
-    label: runnerServiceLabel,
+    label: NEON_NODE_RUNNER_SERVICE_LABEL,
     manager: context.platform === "darwin" ? "launchd" : "manual",
     platform: context.platform,
     arch: context.arch,
@@ -415,7 +416,7 @@ export function renderNeonNodeRunnerServicePlist(
     "<plist version=\"1.0\">",
     "<dict>",
     "  <key>Label</key>",
-    `  <string>${escapeXml(runnerServiceLabel)}</string>`,
+    `  <string>${escapeXml(NEON_NODE_RUNNER_SERVICE_LABEL)}</string>`,
     "  <key>ProgramArguments</key>",
     "  <array>",
     "    <string>/bin/zsh</string>",
@@ -1655,7 +1656,7 @@ function createServiceBlockers(params: {
 }
 
 function createServiceCommands(context: IResolvedServiceContext): readonly INeonNodeRunnerServiceCommand[] {
-  const launchTarget = `gui/${context.userId}/${runnerServiceLabel}`;
+  const launchTarget = `gui/${context.userId}/${NEON_NODE_RUNNER_SERVICE_LABEL}`;
 
   return [
     {

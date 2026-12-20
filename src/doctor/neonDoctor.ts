@@ -90,6 +90,11 @@ import {
   type INeonNodePairingSnapshot
 } from "../nodes/neonNodePairing.js";
 import { detectNeonCloudSyncedStateDir } from "./stateIntegrity.js";
+import {
+  buildNeonServiceAuditDoctorCheck,
+  createNeonServiceAuditSnapshot,
+  type ICreateNeonServiceAuditOptions
+} from "./serviceAudit.js";
 
 export type TNeonDoctorState = "pass" | "warn" | "fail";
 
@@ -121,7 +126,8 @@ export type TNeonDoctorCheckId =
   | "transcript"
   | "heartbeat-daemon"
   | "cutover"
-  | "outbound";
+  | "outbound"
+  | "service-audit";
 
 export interface INeonDoctorCheck {
   readonly id: TNeonDoctorCheckId;
@@ -167,6 +173,12 @@ export interface ICreateNeonDoctorSnapshotOptions {
   readonly nodeVersion?: string;
   /** Transcript-indexer ingest root (~/.claude/projects by default). Injected by tests for determinism. */
   readonly transcriptProjectsDir?: string;
+  /**
+   * Ask launchd or the systemd user manager whether Neonika's services are
+   * crash-looping. Opt-in like the memory status: it reads live host state, so
+   * snapshots that must be deterministic (cutover gate, HTTP, tests) leave it off.
+   */
+  readonly serviceAudit?: ICreateNeonServiceAuditOptions;
 }
 
 export async function createNeonDoctorSnapshot(
@@ -241,6 +253,11 @@ export async function createNeonDoctorSnapshot(
     env: cutoverEnv,
     nowMs: generatedAt.getTime()
   });
+  const serviceAuditCheck = options.serviceAudit
+    ? buildNeonServiceAuditDoctorCheck(
+        await createNeonServiceAuditSnapshot({ now: () => generatedAt, ...options.serviceAudit })
+      )
+    : undefined;
   const checksBeforeCutover = [
     buildNodeRuntimeCheck(assessNeonNodeRuntime(options.nodeVersion ?? process.versions.node)),
     buildGatewayCheck(status),
@@ -291,7 +308,11 @@ export async function createNeonDoctorSnapshot(
   const checks = [
     ...checksBeforeCutover,
     buildCutoverCheck(currentStage, evaluateShadowExitGate(status), cutoverGateStates),
-    buildOutboundCheck(cutoverEnv)
+    buildOutboundCheck(cutoverEnv),
+    // Host supervisor health, outside the cutover phase on purpose: it is
+    // opt-in, so inside it the cutover row would depend on whether the caller
+    // asked, and a flapping host job would paint shadow as failed.
+    ...(serviceAuditCheck ? [serviceAuditCheck] : [])
   ];
   const totals = countDoctorStates(checks);
 
@@ -449,6 +470,8 @@ function recommendedDoctorAction(check: INeonDoctorCheck): string {
       return "Review node dist/src/cli.js cutover-gate for the next gate requirement.";
     case "outbound":
       return "Run node dist/src/cli.js arm-outbound to review targets and arm sending.";
+    case "service-audit":
+      return "Inspect node dist/src/cli.js service-audit; fix the program path or crash cause, then restart the service by hand (the audit never edits or restarts services).";
   }
 }
 
