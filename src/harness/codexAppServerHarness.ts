@@ -1,6 +1,7 @@
 // Adapted from NK Design's Neon runtime for Neonika.
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
+import { NEON_SCHEDULED_TURN_MARKER_INSTRUCTION } from "../automation/scheduledTurnMarker.js";
 import type { ICodexAppServerClient } from "./appServerProtocol.js";
 import { createHash } from "node:crypto";
 
@@ -614,6 +615,8 @@ function buildBaseInstructions(
           NEON_DISCORD_CARD_MARKER_INSTRUCTION,
           NEON_DISCORD_BUTTONS_MARKER_INSTRUCTION,
           NEON_DISCORD_FILE_DELIVERY_INSTRUCTION,
+          // Proposing writes a file under state/; a read-only lane could only fail at it.
+          ...(input.binding.mode === "write" ? [NEON_SCHEDULED_TURN_MARKER_INSTRUCTION] : []),
           resolveNeonDiscordWorkGovernanceInstruction(input.binding.channelId)
         ]
       : []),

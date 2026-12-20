@@ -103,6 +103,7 @@ import type {
 } from "./discordProgressCard.js";
 import { shouldStartNeonDiscordProgressCard } from "./discordProgressCard.js";
 import type { INeonPdfReviewRuntime } from "./pdfReviewFlow.js";
+import type { INeonScheduledTurnCardRuntime } from "./scheduledTurnCards.js";
 import type { INeonDiscordThreadWorkspaceRuntime } from "./discordThreadWorkspace.js";
 import {
   isNeonDiscordSessionRuntimePickerCommand,
@@ -221,6 +222,8 @@ export interface INeonDiscordShadowTapOptions<TMessage, TInteraction = never> {
   readonly canaryReplyMode?: TNeonCanaryReplyMode;
   readonly canaryVoiceReply?: INeonDiscordVoiceReplyOptions;
   readonly pdfReview?: INeonPdfReviewRuntime;
+  /** Owner card for an agent-proposed scheduled turn (NEON_SCHEDULE_PROPOSAL marker). */
+  readonly scheduleCards?: INeonScheduledTurnCardRuntime;
   /** Optional agent quick-reply buttons; presents NEON_BUTTONS labels after a delivered reply. */
   readonly agentButtons?: INeonDiscordAgentButtonsRuntime;
   /** Explicit execution gate for clarified work plans emitted via NEON_PLAN_APPROVAL. */
@@ -1638,6 +1641,7 @@ async function maybeDeliverCanaryReply<TMessage, TInteraction>(
     | "canaryReplySender"
     | "canaryVoiceReply"
     | "pdfReview"
+    | "scheduleCards"
     | "projectRoot"
     | "agentButtons"
     | "planApproval"
@@ -1653,6 +1657,7 @@ async function maybeDeliverCanaryReply<TMessage, TInteraction>(
     ...(options.canaryReplyMode ? { replyMode: options.canaryReplyMode } : {}),
     ...(options.canaryVoiceReply ? { voiceReply: options.canaryVoiceReply } : {}),
     ...(options.pdfReview ? { pdfReview: options.pdfReview } : {}),
+    ...(options.scheduleCards ? { scheduleCards: options.scheduleCards } : {}),
     projectRoot: options.projectRoot,
     sender: options.canaryReplySender
   });

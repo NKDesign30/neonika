@@ -294,6 +294,31 @@ export async function deliverNeonScheduledNotice(options: {
   });
 }
 
+/** Run ids the cron and heartbeat daemons give their turns and notices. */
+const scheduledRunIdPrefixes = ["cron-", "heartbeat-"] as const;
+
+/** A run a daemon started; its prompt is generated, not something a person wrote. */
+export function isNeonScheduledRunId(runId: string): boolean {
+  return scheduledRunIdPrefixes.some((prefix) => runId.startsWith(prefix));
+}
+
+/**
+ * Channel context for later turns: a scheduled run's synthetic prompt never
+ * counts as something the owner wrote, and its answer only counts once it was
+ * actually posted. Otherwise shadow and NO_REPLY runs would push the owner's
+ * real messages out of the bounded context window.
+ */
+export function isNeonChatMessageVisibleAsContext(entry: {
+  readonly runId: string;
+  readonly direction: "inbound" | "agent";
+  readonly deliveryState: "suppressed" | "delivered";
+}): boolean {
+  if (!isNeonScheduledRunId(entry.runId)) {
+    return true;
+  }
+  return entry.direction === "agent" && entry.deliveryState === "delivered";
+}
+
 /** Exact whole-reply token, case-insensitive; a reply that merely mentions it is posted. */
 export function isNeonScheduledNoReply(text: string): boolean {
   return text.trim().toUpperCase() === neonScheduledNoReplyToken;

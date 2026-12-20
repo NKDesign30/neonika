@@ -95,6 +95,7 @@ import {
   createNeonServiceAuditSnapshot,
   type ICreateNeonServiceAuditOptions
 } from "./serviceAudit.js";
+import { buildNeonScheduledTurnsDoctorCheck } from "./scheduledTurnsCheck.js";
 
 export type TNeonDoctorState = "pass" | "warn" | "fail";
 
@@ -125,6 +126,7 @@ export type TNeonDoctorCheckId =
   | "indexer"
   | "transcript"
   | "heartbeat-daemon"
+  | "scheduled-turns"
   | "cutover"
   | "outbound"
   | "service-audit";
@@ -284,7 +286,8 @@ export async function createNeonDoctorSnapshot(
     buildRunStoreSupersessionCheck(supersessionEvidence),
     buildIndexerCheck(runs),
     transcriptCheck,
-    heartbeatDaemonCheck
+    heartbeatDaemonCheck,
+    await buildNeonScheduledTurnsDoctorCheck(projectRoot, { nowMs: generatedAt.getTime(), env: cutoverEnv })
   ];
   const cutoverGateStates = deriveCutoverGateStates({
     shadowFailed:
@@ -466,6 +469,8 @@ function recommendedDoctorAction(check: INeonDoctorCheck): string {
       return "Run node dist/src/cli.js transcript-smoke to verify Claude Code transcript session-digest projection.";
     case "heartbeat-daemon":
       return "Inspect node dist/src/cli.js heartbeat-daemon-status; a stale daemon means the loop crashed — restart it with heartbeat-daemon-run.";
+    case "scheduled-turns":
+      return "Inspect node dist/src/cli.js cron-store-list; check the channel for an unconfirmed post, then cron-enable <id> once the cause is fixed.";
     case "cutover":
       return "Review node dist/src/cli.js cutover-gate for the next gate requirement.";
     case "outbound":

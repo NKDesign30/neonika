@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  NEON_SCHEDULED_TURN_MARKER_INSTRUCTION,
   createCodexAppServerHarness,
   createNeonMemoryAttachment,
   deriveCodexSessionKey,
@@ -89,6 +90,29 @@ describe("Codex app-server harness", () => {
       assert.equal(binding?.threadId, "thread-1");
       assert.equal(binding?.approvalPolicy, "never");
       assert.equal(binding?.sandbox, "read-only");
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("tells a Discord lane that can write how to propose a schedule, and a read-only lane nothing", async () => {
+    const projectRoot = await createTempProjectRoot();
+    try {
+      for (const mode of ["write", "read-only"] as const) {
+        const client = new ScriptedCodexClient();
+        await createCodexAppServerHarness({
+          projectRoot,
+          acquireClient: () => ({ client, release: async () => undefined }),
+          turnCompletionTimeoutMs: 500
+        }).run({
+          prompt: "Erinnere mich werktags um 7:30",
+          binding: { ...baseBinding, mode },
+          memory: { state: "skipped", hitCount: 0, note: "schedule instruction" }
+        });
+        const params = client.requests[0]?.params;
+        assert.ok(params && typeof params === "object" && !Array.isArray(params));
+        assert.equal(String(params["baseInstructions"]).includes(NEON_SCHEDULED_TURN_MARKER_INSTRUCTION), mode === "write", mode);
+      }
     } finally {
       await rm(projectRoot, { force: true, recursive: true });
     }

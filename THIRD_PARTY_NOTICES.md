@@ -28,7 +28,7 @@ repository's MIT license.
 ## NK Design Neon Runtime
 
 The Memory, live-indexer, redaction, run stall watchdog, Doctor service audit,
-Slack channel, scheduled-turn cron and Mission Control operator view work below
+Slack channel, scheduled-turn cron, schedule proposal and Mission Control operator view work below
 was adapted from NK Design's first-party Neon runtime for Neonika. Copyright (c)
 NK Design; included with owner permission under this repository's MIT license.
 
@@ -60,6 +60,14 @@ NK Design; included with owner permission under this repository's MIT license.
 | `src/automation/cronRunExecutor.ts` | `NO_REPLY` instruction and per-window outcomes of cron turns |
 | `src/automation/scheduledAgentExecution.ts` | Silent `NO_REPLY` turns and unconfirmed posts that are never sent again |
 | `src/gateway/deliveryReceiptStore.ts` | `retryUncertain` option for unconfirmed delivery attempts |
+| `src/automation/scheduledTurnDescribe.ts` | German schedule sentences and the minimum gap of a cron expression |
+| `src/automation/scheduledTurnMarker.ts` | Schedule proposal marker instruction and parser |
+| `src/automation/scheduledTurnProposals.ts` | Inert agent schedule proposals, their limits and `cron-propose` |
+| `src/gateway/scheduledTurnCards.ts` | Owner-only Discord card that activates or dismisses a proposal |
+| `src/gateway/scheduledTurnCardsSmoke.ts` | Schedule card smoke through the Discord tap |
+| `src/gateway/canaryReplyLoop.ts` | Schedule card as the one reply message |
+| `src/doctor/scheduledTurnsCheck.ts` | Doctor row for active, proposed, disabled and failing scheduled turns |
+| `src/automation/scheduledAgentExecution.ts` | Scheduled runs kept out of the chat context unless posted |
 | `src/gateway/runStallWatchdog.ts` | Run stall watchdog with one recovery turn |
 | `src/gateway/runStallWatchdogSmoke.ts` | Stall watchdog smoke through the Discord tap |
 | `src/gateway/discordProgressCard.ts` | Elapsed minutes and stall notices on the progress card |
@@ -194,6 +202,7 @@ the constant originated upstream.
 | `src/automation/cronSchedule.ts` | `src/cron/active-hours.ts` | active hours compared on the wall clock of the job's IANA zone |
 | `src/automation/cronJobHealth.ts` | `src/cron/service/jobs-scheduling.ts`, `src/cron/service/auto-disable.ts` | error backoff and auto-disable after repeated failures |
 | `src/automation/scheduledAgentExecution.ts`, `src/automation/cronRunExecutor.ts` | `src/auto-reply/tokens.ts`, `src/cron/default-proactive-job.ts` | exact whole-reply `NO_REPLY` token and the instruction for unattended turns |
+| `src/automation/scheduledTurnProposals.ts`, `src/gateway/scheduledTurnCards.ts` | `src/agents/tools/cron-tool.ts`, `docs/automation/cron-jobs/how-it-works.md` | an agent proposes a job and the owner confirms its sentence before it exists |
 | `src/doctor/serviceAuditLaunchd.ts` | `src/daemon/launchctl-job.ts` | reading only the root fields of `launchctl print` |
 | `src/doctor/serviceAuditSystemd.ts` | `src/daemon/systemd-runtime.ts` | `systemctl show` property set for service runtime state |
 

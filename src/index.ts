@@ -379,6 +379,42 @@ export {
   type TNeonCronStoreAppendState
 } from "./automation/cronStore.js";
 export {
+  describeNeonScheduledTurnSchedule,
+  formatNeonScheduledTurnWhen,
+  resolveNeonCronMinimumGapMinutes,
+  type TNeonScheduledTurnDescribeStyle
+} from "./automation/scheduledTurnDescribe.js";
+export {
+  assertNeonScheduledTurnProposalLimits,
+  buildNeonScheduledTurnProposal,
+  isNeonScheduledTurnProposalId,
+  NeonScheduledTurnProposalInputError,
+  neonScheduledTurnMaxActivePerOwner,
+  neonScheduledTurnMinGapMinutes,
+  neonScheduledTurnProposalPromptMaxLength,
+  neonScheduledTurnProposalTtlMs,
+  openNeonScheduledTurnProposalStore,
+  resolveNeonScheduledTurnProposalPath,
+  runNeonCronProposeCommand,
+  type IBuildNeonScheduledTurnProposalOptions,
+  type INeonCronProposeContext,
+  type INeonCronProposeOutcome,
+  type INeonScheduledTurnProposal,
+  type INeonScheduledTurnProposalClaim,
+  type INeonScheduledTurnProposalInput,
+  type INeonScheduledTurnProposalStore,
+  type TNeonScheduledTurnProposalSchedule,
+  type TNeonScheduledTurnProposalState
+} from "./automation/scheduledTurnProposals.js";
+export {
+  formatNeonScheduledTurnProposalMarker,
+  NEON_SCHEDULED_TURN_MARKER_INSTRUCTION,
+  neonScheduledTurnMissingProposalNote,
+  parseNeonScheduledTurnMarker,
+  type INeonScheduledTurnMarker,
+  type INeonScheduledTurnMarkerParseResult
+} from "./automation/scheduledTurnMarker.js";
+export {
   buildNeonCronStoreAutomationJobs,
   createNeonCronStoreAutomationSnapshot,
   type ICreateNeonCronStoreAutomationSnapshotOptions
@@ -1447,7 +1483,9 @@ export {
   deliverNeonScheduledNotice,
   deliverNeonScheduledRun,
   executeNeonScheduledAgentRun,
+  isNeonChatMessageVisibleAsContext,
   isNeonScheduledNoReply,
+  isNeonScheduledRunId,
   neonScheduledNoReplyToken,
   resolveNeonScheduledAgentExecutionGate,
   type IDeliverNeonScheduledRunOptions,
@@ -1543,6 +1581,18 @@ export {
   type INeonCanaryReplyLoopResult,
   type TNeonCanaryReplyLoopState
 } from "./gateway/canaryReplyLoop.js";
+export {
+  countNeonScheduledTurnActiveJobs,
+  createNeonScheduledTurnCardRuntime,
+  isNeonScheduledTurnCardActionType,
+  type ICreateNeonScheduledTurnCardRuntimeOptions,
+  type INeonScheduledTurnCardOwner,
+  type INeonScheduledTurnCardPresentInput,
+  type INeonScheduledTurnCardRuntime,
+  type INeonScheduledTurnCardTransport,
+  type TNeonScheduledTurnCardPresentResult,
+  type TNeonScheduledTurnCardRejectReason
+} from "./gateway/scheduledTurnCards.js";
 export {
   createNeonDiscordVoiceReplyAttachment,
   NEON_DISCORD_VOICE_REPLY_MAX_AUDIO_BYTES,

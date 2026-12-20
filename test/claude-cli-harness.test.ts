@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  NEON_SCHEDULED_TURN_MARKER_INSTRUCTION,
   buildClaudeStreamArgs,
   createClaudeCliHarness,
   deriveCodexSessionKey,
@@ -82,6 +83,27 @@ describe("Claude CLI harness", () => {
     assert.match(capturedSpec?.systemPrompt ?? "", /newline-separated Markdown list items/u);
     assert.match(capturedSpec?.systemPrompt ?? "", /never leave bare inline numbers after a colon/u);
     assert.match(capturedSpec?.systemPrompt ?? "", /do not emit Cyrillic homoglyphs/u);
+  });
+
+  it("tells a Discord lane that can write how to propose a schedule, and a read-only lane nothing", async () => {
+    for (const mode of ["write", "read-only"] as const) {
+      const transport = new ScriptedClaudeTransport({
+        messages: [{ type: "result", subtype: "success", is_error: false, result: "Ok.", session_id: "sess-1" }]
+      });
+      let systemPrompt = "";
+      await createClaudeCliHarness({
+        acquireTransport: (spec) => {
+          systemPrompt = spec.systemPrompt;
+          return { transport, release: async () => undefined };
+        },
+        turnCompletionTimeoutMs: 500
+      }).run({
+        prompt: "Erinnere mich werktags um 7:30",
+        binding: { ...baseBinding, mode },
+        memory: { state: "skipped", hitCount: 0, note: "schedule instruction" }
+      });
+      assert.equal(systemPrompt.includes(NEON_SCHEDULED_TURN_MARKER_INSTRUCTION), mode === "write", mode);
+    }
   });
 
   it("streams projected events through the optional callback before returning", async () => {

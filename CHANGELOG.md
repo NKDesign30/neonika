@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Let a Discord agent propose a schedule with `cron-propose`: the owner linked
+  during onboarding gets one card with Aktivieren and Verwerfen, only their
+  click adds the cron job, and Doctor shows a `scheduled-turns` row (active,
+  proposed, disabled, failing). Scheduled runs that posted nothing no longer
+  count as chat context.
 - Made the cron daemon run a missed job once, for its latest window, and skip
   windows older than 24 h, instead of replaying every window after downtime; a
   `NO_REPLY` answer now ends the turn silently, failed turns back off (1, 5, 15,

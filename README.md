@@ -454,6 +454,28 @@ any other change to the job) resumes it with a fresh count. A post whose
 delivery was not confirmed counts as a failure and is never sent again; check
 the channel. The counts live in `state/automation/cron-job-health.json`.
 
+An agent in a Discord lane that may write can propose a job instead of adding
+one. It runs `cron-propose`, which takes the schedule, prompt, name, zone,
+active hours and quiet flag but no owner or channel, records an inert proposal
+under `state/cron/schedule-proposals.jsonl` and prints a marker line for the
+answer:
+
+```bash
+node dist/src/cli.js cron-propose --cron "30 7 * * 1-5" --text "Open offers" \
+  --prompt "List the offers that are still open." --tz Europe/Berlin
+```
+
+The tap turns the marker into one message: the answer plus a card with the
+schedule as a sentence, the whole prompt, and Aktivieren and Verwerfen. Only the
+Discord account linked to the onboarding owner gets a card and can press it.
+Aktivieren adds the cron job, owned by that owner and posting to the channel the
+request came from; from then on it runs like every other job. Verwerfen adds
+nothing. Proposed runs lie at least 30 minutes apart, an owner holds at most
+ten active jobs, and the card needs armed outbound, `NEON_CRON_STORE_ENABLED`
+and a channel on the Canary allowlist. Doctor's `scheduled-turns` row counts
+active, proposed, disabled and failing jobs. `scheduled-turn-cards-smoke` runs
+the whole path through the tap with a fake clock.
+
 ## Development
 
 ```bash

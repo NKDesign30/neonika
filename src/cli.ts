@@ -12,6 +12,14 @@ import { fileURLToPath } from "node:url";
 import { runNeonSummaryQualityCheck } from "./indexer/summaryQualityCli.js";
 import { runNeonSlackTap } from "./gateway/slackTap.js";
 import { resolveNeonSlackTapConfig } from "./gateway/slackTapConfig.js";
+import { isNeonChatMessageVisibleAsContext } from "./automation/scheduledAgentExecution.js";
+import { runNeonCronProposeCommand } from "./automation/scheduledTurnProposals.js";
+import {
+  createNeonScheduledTurnCardRuntime,
+  isNeonScheduledTurnCardActionType,
+  type INeonScheduledTurnCardRuntime
+} from "./gateway/scheduledTurnCards.js";
+import { runNeonScheduledTurnCardsSmoke } from "./gateway/scheduledTurnCardsSmoke.js";
 
 import { ThreadAutoArchiveDuration, type ChatInputCommandInteraction, type Message } from "discord.js";
 import WebSocket, { type RawData as WsRawData } from "ws";
@@ -738,6 +746,16 @@ const commands: Record<string, ICommand> = {
     description:
       "Add a persisted operator cron job owned by the onboarding identity: cron-add <id> <schedule|at:YYYY-MM-DDTHH:MM> <label...> [--tz <IANA zone>] [--prompt <text>] [--agent <id>] [--active-hours HH:MM-HH:MM] [--quiet]. The zone defaults to NEON_CRON_TIME_ZONE, else UTC. Requires NEON_CRON_STORE_ENABLED=ready.",
     run: runCronAdd
+  },
+  "cron-propose": {
+    description:
+      "The agent's entry point: record an inert scheduled-turn proposal (--cron \"<5-field expr>\" | --at YYYY-MM-DDTHH:MM) --prompt \"<text>\" [--text \"<short name>\"] [--tz <IANA zone>] [--active-hours HH:MM-HH:MM] [--quiet]. Runs at least 30 minutes apart; nothing runs until the owner clicks Aktivieren on the Discord card.",
+    run: runCronPropose
+  },
+  "scheduled-turn-cards-smoke": {
+    description:
+      "Local smoke: two owner messages through the Discord tap with a fake agent that runs cron-propose; a stranger's click is refused, the owner activates one card and dismisses the other, the cron daemon runs the job once in its window. Fake clock, nothing sent.",
+    run: runNeonScheduledTurnCardsSmoke
   },
   "cron-edit": {
     description:
@@ -5444,6 +5462,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
   let recoveryRuntime: INeonDiscordRecoveryRuntime | undefined;
   let agentButtonsRuntime: INeonDiscordAgentButtonsRuntime | undefined;
   let planApprovalRuntime: INeonDiscordPlanApprovalRuntime | undefined;
+  let scheduleCardsRuntime: INeonScheduledTurnCardRuntime | undefined;
   const presentPlanApprovalFromReply = async (
     run: INeonGatewayShadowRun,
     reply: Awaited<ReturnType<typeof deliverNeonCanaryReplyForRun>>
@@ -5507,6 +5526,14 @@ async function runDiscordShadowTap(): Promise<undefined> {
             throw new Error("Discord plan approval runtime is unavailable");
           }
           return await planApprovalRuntime.handleAction(context);
+        };
+      }
+      if (isNeonScheduledTurnCardActionType(actionType)) {
+        return async (context) => {
+          if (!scheduleCardsRuntime) {
+            throw new Error("Scheduled turn cards are unavailable");
+          }
+          return await scheduleCardsRuntime.handleAction(context);
         };
       }
       return undefined;
@@ -5630,6 +5657,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
             replyMode: readDiscordCanaryReplyModeEnv(),
             projectRoot: process.cwd(),
             ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+            ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
             ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
           });
           await presentPlanApprovalFromReply(ingress.result.run, reply);
@@ -5700,6 +5728,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
           replyMode: readDiscordCanaryReplyModeEnv(),
           projectRoot: process.cwd(),
           ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+          ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
           ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
         });
         if (reply.state === "transport-error") {
@@ -5707,6 +5736,30 @@ async function runDiscordShadowTap(): Promise<undefined> {
         }
         await presentPlanApprovalFromReply(revisionIngress.result.run, reply);
         return { runId: revisionIngress.result.run.runId };
+      }
+    });
+  }
+  // Owner cards for agent-proposed schedules: only with armed outbound and an
+  // owner linked to this Discord account during onboarding.
+  if (canaryReplyTransport && canaryReplySender && setupConfig && discordOwnerLink) {
+    scheduleCardsRuntime = createNeonScheduledTurnCardRuntime({
+      projectRoot: process.cwd(),
+      registry: componentActionRegistry,
+      env: process.env,
+      allowedChannelIds,
+      owner: { ownerId: setupConfig.identity.ownerId, discordUserId: discordOwnerLink.peerId },
+      agentProfiles: tapRoster.profiles,
+      schedulerArmed: cronDaemonEnabled && cronDaemonGate.enabled && scheduledAgentRuntime !== undefined,
+      onError: (error) => {
+        console.error(`scheduled-turn-card error ${redactText(error.message).slice(0, 200)}`);
+      },
+      transport: {
+        postComponents: async (target, content, rows) => {
+          if (!canaryReplyAllowlist.channels.has(target.channelId)) {
+            throw new Error("Scheduled turn card target is outside the Canary allowlist");
+          }
+          return await canaryReplyTransport.postComponents(target, content, rows);
+        }
       }
     });
   }
@@ -5828,6 +5881,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
           replyMode: readDiscordCanaryReplyModeEnv(),
           projectRoot: process.cwd(),
           ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+          ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
           ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
         });
         if (reply.state === "transport-error") {
@@ -5912,6 +5966,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
           replyMode: readDiscordCanaryReplyModeEnv(),
           projectRoot: process.cwd(),
           ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+          ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
           ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
         });
         if (reply.state === "transport-error") {
@@ -5972,6 +6027,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
         replyMode: readDiscordCanaryReplyModeEnv(),
         projectRoot: process.cwd(),
         ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+        ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
         ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
       });
       if (reply.state === "transport-error" || reply.state === "skipped") {
@@ -6061,6 +6117,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
     ...(agentButtonsRuntime ? { agentButtons: agentButtonsRuntime } : {}),
     ...(planApprovalRuntime ? { planApproval: planApprovalRuntime } : {}),
     ...(pdfReviewRuntime ? { pdfReview: pdfReviewRuntime } : {}),
+    ...(scheduleCardsRuntime ? { scheduleCards: scheduleCardsRuntime } : {}),
     ...(threadWorkspaces ? { threadWorkspaces } : {}),
     policy: tapPolicy,
     resolveMemory,
@@ -6235,6 +6292,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
         `Recovery cards: ${recoveryRuntime ? "enabled" : "off"}`,
         `Plan approvals: enabled (disabled channels=${planApprovalDisabledChannelIds.length})`,
         `PDF review: ${pdfReviewRuntime ? "enabled" : "off"}`,
+        `Schedule cards: ${scheduleCardsRuntime ? "enabled (owner-only)" : "off"}`,
         `Thread workspaces: ${
           threadWorkspaces ? `enabled (disabled channels=${threadWorkspaceDisabledChannelIds.length})` : "off"
         }`,
@@ -6975,9 +7033,11 @@ function createDiscordMemoryQuery(
 async function resolveDiscordGatewayContext(
   message: INeonGatewayInboundMessage
 ): Promise<INeonGatewayInboundMessage["context"]> {
+  // 16 runs leave room for filtered scheduled runs; the last 10 messages below
+  // stay the bound for ordinary channels.
   const snapshot = await createNeonChatSnapshot(process.cwd(), {
     channelId: message.channelId,
-    maxRuns: 8
+    maxRuns: 16
   });
   const conversation = snapshot.conversations.find((entry) => {
     return (
@@ -6993,7 +7053,7 @@ async function resolveDiscordGatewayContext(
   }
 
   return conversation.messages
-    .filter((entry) => entry.messageId !== message.messageId)
+    .filter((entry) => entry.messageId !== message.messageId && isNeonChatMessageVisibleAsContext(entry))
     .slice(-10)
     .map((entry) => ({
       direction: entry.direction,
@@ -9915,6 +9975,14 @@ async function runCronAdd(): Promise<string> {
     ...(quiet ? { quiet } : {}),
     ownerId
   });
+}
+
+function runCronPropose(): string {
+  const outcome = runNeonCronProposeCommand(process.argv.slice(3), { projectRoot: process.cwd() });
+  if (outcome.exitCode !== 0) {
+    process.exitCode = outcome.exitCode;
+  }
+  return outcome.output;
 }
 
 async function runCronEdit(): Promise<string> {
