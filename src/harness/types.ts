@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 export type TNeonChannel = "discord" | "telegram" | "whatsapp" | "webchat" | "cli" | "device";
 export type THarnessRunMode = "read-only" | "write";
 export type TMemoryAttachmentState = "attached" | "skipped" | "failed";
@@ -31,12 +34,29 @@ export interface IMemoryExcerpt {
 export interface ICodexHarnessInput {
   readonly abortSignal?: AbortSignal;
   readonly onEvent?: (event: TCodexHarnessEvent) => void;
+  /**
+   * Turn lifecycle as the harness sees it. "preparing": nothing has reached the
+   * model yet; "requested": the turn request is on its way; "started": the
+   * turn exists and can be interrupted by its ids. Harnesses that never report
+   * leave callers unable to tell, so they must assume the model was reached.
+   */
+  readonly onTurnState?: (turn: TAgentHarnessTurnState) => void;
+  /**
+   * Liveness without a harness event: streamed reasoning, command output,
+   * plan or diff updates of this run's own turn. Fires regardless of any gate.
+   */
+  readonly onActivity?: () => void;
   readonly runId?: string;
   readonly prompt: string;
   readonly binding: ICodexSessionBinding;
   readonly memory: IMemoryAttachment;
   readonly agent?: IAgentAttachment;
 }
+
+export type TAgentHarnessTurnState =
+  | { readonly state: "preparing" }
+  | { readonly state: "requested" }
+  | { readonly state: "started"; readonly threadId: string; readonly turnId: string };
 
 export interface IAgentAttachment {
   readonly id: string;

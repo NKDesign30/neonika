@@ -14,6 +14,7 @@ import {
   type ICodexAppServerNotification,
   type ICodexAppServerRequestOptions,
   type ICodexSessionBinding,
+  type TAgentHarnessTurnState,
   type TCodexHarnessEvent,
   type INeonMemoryProvider,
   type TCodexAppServerMethod,
@@ -412,6 +413,230 @@ describe("Codex app-server harness", () => {
     }
   });
 
+  it("ignores another caller's notifications on the shared app-server connection", async () => {
+    const projectRoot = await createTempProjectRoot();
+    const client = new ScriptedCodexClient({
+      foreignNotifications: [
+        { method: "item/agentMessage/delta", params: { threadId: "another-thread", itemId: "other-item", delta: "Private reply" } },
+        { method: "error", params: { threadId: "another-thread", error: { message: "Other account failed" }, willRetry: false } }
+      ]
+    });
+    const harness = createCodexAppServerHarness({
+      projectRoot,
+      acquireClient: () => ({ client, release: async () => undefined }),
+      turnCompletionTimeoutMs: 500
+    });
+
+    try {
+      const result = await harness.run({
+        prompt: "Hallo",
+        binding: baseBinding,
+        memory: { state: "skipped", hitCount: 0, note: "shared connection" }
+      });
+
+      assert.equal(result.finalText, "Hallo Operator.");
+      assert.equal(result.events.some((event) => event.kind === "failed"), false);
+      assert.doesNotMatch(JSON.stringify(result.events), /Private reply|Other account failed/u);
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("counts reasoning and thread-scoped notifications as lifecycle activity", async () => {
+    const projectRoot = await createTempProjectRoot();
+    const runOnce = async (
+      midTurnNotifications: readonly ICodexAppServerNotification[]
+    ): Promise<RecordingLifecycleRegistry> => {
+      const lifecycle = new RecordingLifecycleRegistry();
+      const harness = createCodexAppServerHarness({
+        projectRoot,
+        inFlightRuns: lifecycle,
+        acquireClient: () => ({
+          client: new ScriptedCodexClient({ midTurnNotifications }),
+          release: async () => undefined
+        }),
+        turnCompletionTimeoutMs: 500
+      });
+      await harness.run({
+        runId: "run-activity",
+        prompt: "track activity",
+        binding: baseBinding,
+        memory: { state: "skipped", hitCount: 0, note: "activity" }
+      });
+      return lifecycle;
+    };
+
+    try {
+      const baseline = await runOnce([]);
+      const observed = await runOnce([
+        {
+          method: "item/reasoning/textDelta",
+          params: { threadId: "thread-1", itemId: "reasoning-1", delta: "thinking" }
+        },
+        {
+          method: "item/commandExecution/outputDelta",
+          params: { threadId: "thread-1", turnId: "turn-1", itemId: "cmd-1", delta: "line" }
+        },
+        { method: "account/updated", params: { plan: "pro" } },
+        {
+          method: "item/commandExecution/outputDelta",
+          params: { threadId: "thread-2", turnId: "turn-9", itemId: "cmd-9", delta: "foreign" }
+        }
+      ]);
+
+      // Reasoning delta + own-thread output delta count; the account-wide and
+      // the foreign-thread notification do not.
+      assert.equal(observed.activities.length - baseline.activities.length, 2);
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("ignores deltas, completion and errors of an older turn on the same thread", async () => {
+    const projectRoot = await createTempProjectRoot();
+    const oldTurn = (method: string, extra: Record<string, TJsonValue>): ICodexAppServerNotification => ({
+      method,
+      params: { threadId: "thread-1", ...extra }
+    });
+    const client = new ScriptedCodexClient({
+      // Arrive before this turn's turn/started: held, then dropped.
+      foreignNotifications: [
+        oldTurn("item/agentMessage/delta", { turnId: "turn-0", itemId: "old-1", delta: "OLD TEXT " }),
+        oldTurn("error", { turnId: "turn-0", willRetry: false, error: { message: "old turn failed" } }),
+        oldTurn("turn/completed", { turn: { id: "turn-0", status: "interrupted" } }),
+        oldTurn("item/started", { turnId: "turn-0", item: { id: "old-cmd-1", type: "commandExecution", command: "sleep 600" } })
+      ],
+      // Arrive after this turn is known: dropped directly.
+      midTurnNotifications: [
+        oldTurn("item/started", { turnId: "turn-0", item: { id: "old-cmd-2", type: "commandExecution", command: "sleep 900" } }),
+        oldTurn("item/agentMessage/delta", { turnId: "turn-0", itemId: "old-2", delta: "STILL OLD " }),
+        oldTurn("turn/completed", { turn: { id: "turn-0", status: "completed" } })
+      ]
+    });
+    const harness = createCodexAppServerHarness({
+      projectRoot,
+      acquireClient: () => ({ client, release: async () => undefined }),
+      turnCompletionTimeoutMs: 500
+    });
+
+    try {
+      const result = await harness.run({
+        prompt: "recover",
+        binding: baseBinding,
+        memory: { state: "skipped", hitCount: 0, note: "foreign turn" }
+      });
+
+      assert.equal(result.finalText, "Hallo Operator.");
+      assert.equal(result.events.at(-1)?.kind, "final");
+      assert.doesNotMatch(JSON.stringify(result.events), /OLD TEXT|STILL OLD|old turn failed|turn-0|sleep/u);
+      assert.equal(result.events.some((event) => event.kind === "tool-start"), false, "no orphaned tool step");
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("reports preparing, requested and its own started turn without the lifecycle gate", async () => {
+    const projectRoot = await createTempProjectRoot();
+    const client = new ScriptedCodexClient({
+      foreignNotifications: [
+        {
+          method: "turn/completed",
+          params: { threadId: "thread-1", turn: { id: "turn-0", status: "interrupted" } }
+        }
+      ]
+    });
+    const harness = createCodexAppServerHarness({
+      projectRoot,
+      acquireClient: () => ({ client, release: async () => undefined }),
+      turnCompletionTimeoutMs: 500
+    });
+    const states: TAgentHarnessTurnState[] = [];
+
+    try {
+      await harness.run({
+        prompt: "report turn",
+        binding: baseBinding,
+        memory: { state: "skipped", hitCount: 0, note: "turn states" },
+        onTurnState: (turn) => states.push(turn)
+      });
+
+      assert.deepEqual(states, [
+        { state: "preparing" },
+        { state: "requested" },
+        { state: "started", threadId: "thread-1", turnId: "turn-1" }
+      ]);
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("reports own-turn liveness through onActivity without the lifecycle gate", async () => {
+    const projectRoot = await createTempProjectRoot();
+    const countActivity = async (
+      midTurnNotifications: readonly ICodexAppServerNotification[]
+    ): Promise<number> => {
+      let activity = 0;
+      const harness = createCodexAppServerHarness({
+        projectRoot,
+        acquireClient: () => ({
+          client: new ScriptedCodexClient({ midTurnNotifications }),
+          release: async () => undefined
+        }),
+        turnCompletionTimeoutMs: 500
+      });
+      await harness.run({
+        prompt: "liveness",
+        binding: baseBinding,
+        memory: { state: "skipped", hitCount: 0, note: "activity" },
+        onActivity: () => {
+          activity += 1;
+        }
+      });
+      return activity;
+    };
+
+    try {
+      const baseline = await countActivity([]);
+      const observed = await countActivity([
+        { method: "item/reasoning/textDelta", params: { threadId: "thread-1", turnId: "turn-1", itemId: "r-1", delta: "thinking" } },
+        { method: "item/commandExecution/outputDelta", params: { threadId: "thread-1", turnId: "turn-1", itemId: "c-1", delta: "line" } },
+        { method: "account/updated", params: { plan: "pro" } },
+        { method: "item/commandExecution/outputDelta", params: { threadId: "thread-2", turnId: "turn-9", itemId: "c-9", delta: "foreign thread" } },
+        { method: "item/commandExecution/outputDelta", params: { threadId: "thread-1", turnId: "turn-0", itemId: "c-0", delta: "old turn" } }
+      ]);
+
+      assert.ok(baseline > 0, "turn events already count");
+      assert.equal(observed - baseline, 2, "own reasoning and own output count; other turns, threads and the account do not");
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("returns an interrupted turn as cancelled even when its completion wins the race", async () => {
+    const projectRoot = await createTempProjectRoot();
+    const harness = createCodexAppServerHarness({
+      projectRoot,
+      acquireClient: () => ({
+        client: new ScriptedCodexClient({ assistantDelta: "", turnStatus: "interrupted" }),
+        release: async () => undefined
+      }),
+      turnCompletionTimeoutMs: 500
+    });
+
+    try {
+      const result = await harness.run({
+        prompt: "interrupted",
+        binding: baseBinding,
+        memory: { state: "skipped", hitCount: 0, note: "interrupted" }
+      });
+
+      assert.equal(result.cancelled, true);
+      assert.equal(result.events.at(-1)?.kind, "final");
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
   it("does not end an untracked lifecycle run when the registry gate is closed", async () => {
     const projectRoot = await createTempProjectRoot();
     const client = new ScriptedCodexClient();
@@ -504,6 +729,10 @@ interface IRecordedRequest {
 }
 
 interface IScriptedCodexClientOptions {
+  /** Emitted after turn/start was requested, before this turn's turn/started. */
+  readonly foreignNotifications?: readonly ICodexAppServerNotification[];
+  /** Emitted after turn/started, while the lifecycle record exists. */
+  readonly midTurnNotifications?: readonly ICodexAppServerNotification[];
   readonly assistantDelta?: string;
   readonly completeTurn?: boolean;
   readonly turnStatus?: Extract<TCodexTurnStatus, "completed" | "failed" | "interrupted">;
@@ -544,6 +773,8 @@ class RecordingLifecycleRegistry {
 }
 
 class ScriptedCodexClient implements ICodexAppServerClient {
+  private readonly foreignNotifications: readonly ICodexAppServerNotification[];
+  private readonly midTurnNotifications: readonly ICodexAppServerNotification[];
   readonly requests: IRecordedRequest[] = [];
   private readonly handlers = new Set<TCodexAppServerNotificationHandler>();
   private readonly assistantDelta: string;
@@ -553,6 +784,8 @@ class ScriptedCodexClient implements ICodexAppServerClient {
   released = false;
 
   constructor(options: IScriptedCodexClientOptions = {}) {
+    this.foreignNotifications = options.foreignNotifications ?? [];
+    this.midTurnNotifications = options.midTurnNotifications ?? [];
     this.assistantDelta = options.assistantDelta ?? "Hallo Operator.";
     this.completeTurn = options.completeTurn ?? true;
     this.turnStatus = options.turnStatus ?? "completed";
@@ -582,6 +815,9 @@ class ScriptedCodexClient implements ICodexAppServerClient {
 
     if (method === "turn/start") {
       queueMicrotask(() => {
+        for (const notification of this.foreignNotifications) {
+          this.emit(notification);
+        }
         this.emit({
           method: "turn/started",
           params: {
@@ -592,6 +828,10 @@ class ScriptedCodexClient implements ICodexAppServerClient {
             }
           }
         });
+
+        for (const notification of this.midTurnNotifications) {
+          this.emit(notification);
+        }
 
         if (this.assistantDelta) {
           this.emit({

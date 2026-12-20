@@ -167,6 +167,11 @@ import {
   renderNeonTypingStartGuardReport,
   resolveNeonDeliveryDrainGate,
   createNeonInFlightRunRegistry,
+  resolveNeonRunStallWatchdogConfig,
+  withNeonRunStallWatchdog,
+  evaluateNeonRunStallWatchdogSmoke,
+  renderNeonRunStallWatchdogSmokeReport,
+  runNeonRunStallWatchdogSmoke,
   createNeonSessionActorQueue,
   createNeonDiscordRunControl,
   createNeonDiscordProgressCardRuntime,
@@ -1014,6 +1019,11 @@ const commands: Record<string, ICommand> = {
   "run-lifecycle-smoke": {
     description: "Drive the gated in-flight run lifecycle (start/stop/end) without mutating the run store.",
     run: runRunLifecycleSmoke
+  },
+  "run-stall-watchdog-smoke": {
+    description:
+      "Drive one Discord message through the tap against a hanging fake harness: card warning, stall abort, exactly one recovery turn, one reply; then a hung recovery ending failed. Fake clock, nothing sent.",
+    run: runRunStallWatchdogSmoke
   },
   "run-lifecycle-harness-smoke": {
     description:
@@ -2004,6 +2014,36 @@ function getDiscordTapClientPool(): CodexAppServerClientPool {
   });
 
   return discordTapClientPool;
+}
+
+async function runRunStallWatchdogSmoke(): Promise<string> {
+  const sections: string[] = [];
+  const failures: string[] = [];
+  for (const recoveryHangs of [false, true]) {
+    const report = await runNeonRunStallWatchdogSmoke({ recoveryHangs });
+    sections.push(renderNeonRunStallWatchdogSmokeReport(report, recoveryHangs));
+    failures.push(...evaluateNeonRunStallWatchdogSmoke(report, recoveryHangs));
+  }
+  if (failures.length > 0) {
+    throw new Error(`Run stall watchdog smoke failed: ${failures.join("; ")}`);
+  }
+  return [...sections, "", "Verdict: pass"].join("\n\n");
+}
+
+// Discord tap harnesses share one app-server per start options, so a fresh
+// lease reaches the process that owns the tracked turn.
+async function interruptDiscordTapCodexTurn(
+  record: Pick<INeonInFlightRunRecord, "threadId" | "turnId">
+): Promise<void> {
+  const lease = await getDiscordTapClientPool().acquire(await createLocalAppServerStartOptions());
+  try {
+    await interruptCodexTurn(lease.client, {
+      threadId: record.threadId,
+      turnId: record.turnId
+    });
+  } finally {
+    await lease.release();
+  }
 }
 
 function renderHelp(): string {
@@ -5267,20 +5307,11 @@ async function runDiscordShadowTap(): Promise<undefined> {
   const runControl = createNeonDiscordRunControl({
     inFlightRuns,
     sessionQueue,
-    interruptRun: async (record) => {
-      const startOptions = await createLocalAppServerStartOptions();
-      const lease = await getDiscordTapClientPool().acquire(startOptions);
-      try {
-        await interruptCodexTurn(lease.client, {
-          threadId: record.threadId,
-          turnId: record.turnId
-        });
-      } finally {
-        await lease.release();
-      }
-    }
+    interruptRun: interruptDiscordTapCodexTurn
   });
-  const harness = await createDiscordTapHarness(harnessMode, lifecycleGate, inFlightRuns);
+  const harness = harnessMode === "codex"
+    ? createDiscordTapWatchedHarness(inFlightRuns)
+    : await createDiscordTapHarness(harnessMode, lifecycleGate, inFlightRuns);
   const harnessRegistry = await createDiscordTapHarnessRegistry(harness, lifecycleGate, inFlightRuns);
   const writeLiveRun = harnessMode === "codex" && lifecycleGate.enabled ? writeNeonGatewayRunLatest : undefined;
   // Read the roster once for the life of the tap. Re-reading per message would
@@ -5465,7 +5496,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
     const agent = resolveNeonAgentAttachment(message.agentId, tapRoster.profiles);
     if (capacityGate && (agent?.runtime ?? "codex") === "codex") {
       const decision = resolveNeonDiscordCapacityDecision(message);
-      return createDiscordCodexTapHarness(
+      return createDiscordTapWatchedHarness(
         inFlightRuns,
         neonDiscordCapacityRuntimes[decision.tier],
         decision.tier !== "sol"
@@ -5700,7 +5731,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
         if (createNeonDiscordCapacityFingerprint(envelope) !== input.fingerprint) {
           throw new Error("Original Discord message changed after the capacity prompt");
         }
-        const selectedHarness = createDiscordCodexTapHarness(inFlightRuns, input.runtime, false);
+        const selectedHarness = createDiscordTapWatchedHarness(inFlightRuns, input.runtime, false);
         const deliveryTarget = {
           channel: "discord" as const,
           accountId: envelope.accountId,
@@ -6962,7 +6993,7 @@ async function createDiscordTapHarnessRegistry(
     codex:
       baseHarness.id === "codex-app-server"
         ? baseHarness
-        : createDiscordCodexTapHarness(inFlightRuns),
+        : createDiscordTapWatchedHarness(inFlightRuns),
     claude: baseHarness.id === "claude-cli" ? baseHarness : createDiscordClaudeTapHarness()
   };
 }
@@ -7000,6 +7031,20 @@ function createDiscordCodexTapHarness(
         }
       }
     : harness;
+}
+
+// Codex runs the Discord tap and its scheduled agent runs answer through.
+// WhatsApp, Workboard, shadow-run and the live smokes keep the plain harness.
+function createDiscordTapWatchedHarness(
+  inFlightRuns: INeonInFlightRunRegistry,
+  override: Pick<INeonDiscordCapacityRuntime, "model" | "effort"> | undefined = undefined,
+  enableCapacityUpgradeRequests = false
+): ICodexHarness {
+  return withNeonRunStallWatchdog(createDiscordCodexTapHarness(inFlightRuns, override, enableCapacityUpgradeRequests), {
+    config: resolveNeonRunStallWatchdogConfig(process.env),
+    inFlightRuns,
+    interruptRun: interruptDiscordTapCodexTurn
+  });
 }
 
 function createDiscordClaudeTapHarness(
@@ -7099,7 +7144,7 @@ function createDiscordHarnessForRuntimeSelection(
     if (!runtime) {
       throw new Error("Selected Codex runtime is no longer present in the live catalog");
     }
-    return createDiscordCodexTapHarness(inFlightRuns, runtime, false);
+    return createDiscordTapWatchedHarness(inFlightRuns, runtime, false);
   }
   return createDiscordClaudeTapHarness({
     model: selection.model,
