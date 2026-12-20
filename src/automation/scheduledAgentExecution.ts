@@ -15,12 +15,13 @@ import type {
   INeonGatewayShadowRun
 } from "../gateway/types.js";
 import { redactText } from "../harness/redaction.js";
-import type {
-  IAgentAttachment,
-  ICodexHarness,
-  IMemoryAttachment,
-  TCodexHarnessEvent,
-  TNeonChannel
+import {
+  isNeonChannel,
+  type IAgentAttachment,
+  type ICodexHarness,
+  type IMemoryAttachment,
+  type TCodexHarnessEvent,
+  type TNeonChannel
 } from "../harness/types.js";
 import { truncateUtf16Safe } from "../text/utf16Safe.js";
 
@@ -388,14 +389,11 @@ function createScheduledGatewayMessage(
   };
 }
 
+// A run records the channel its target names; without a target (or with a
+// route channel runs do not model) it is a CLI run.
 function resolveGatewayChannel(target: INeonChannelRouteRef | undefined): TNeonChannel {
-  if (!target) {
-    return "cli";
-  }
-  if (target.channel === "discord" || target.channel === "telegram" || target.channel === "whatsapp") {
-    return target.channel;
-  }
-  return "cli";
+  const channel = target?.channel;
+  return isNeonChannel(channel) ? channel : "cli";
 }
 
 function buildScheduledTerminalRun(params: {

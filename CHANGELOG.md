@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- A scheduled run whose target is a Slack channel is now recorded as a Slack
+  run instead of a CLI run.
 - Schedule cards now activate exactly the proposal they showed: the buttons
   carry a pin of the shown schedule, prompt and target, and a revision
   appended to `schedule-proposals.jsonl` after the card is refused. Stored

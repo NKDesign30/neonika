@@ -1,4 +1,4 @@
-import { isHarnessEventHiddenFromChannelProgress, type TCodexHarnessEvent } from "../harness/types.js";
+import { isHarnessEventHiddenFromChannelProgress, isNeonChannel, type TCodexHarnessEvent } from "../harness/types.js";
 import { loadNeonCutoverEnv } from "../core/cutoverPromotion.js";
 import type {
   INeonGatewayRunSummary,
@@ -345,18 +345,6 @@ function parseRunSummary(value: unknown): INeonGatewayRunSummary | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function isNeonChannel(value: unknown): value is INeonGatewayRunSummary["channel"] {
-  return (
-    value === "discord" ||
-    value === "telegram" ||
-    value === "whatsapp" ||
-    value === "slack" ||
-    value === "webchat" ||
-    value === "cli" ||
-    value === "device"
-  );
 }
 
 function isMemoryState(value: unknown): value is INeonGatewayRunSummary["memoryState"] {

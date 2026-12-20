@@ -3046,7 +3046,7 @@ export {
   resolveHarnessStatePaths,
   type IHarnessStatePaths
 } from "./harness/statePaths.js";
-export { isNeonHarnessId } from "./harness/types.js";
+export { isNeonChannel, isNeonHarnessId, NEON_CHANNELS } from "./harness/types.js";
 export type {
   IAgentAttachment,
   ICodexHarness,

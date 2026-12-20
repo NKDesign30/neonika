@@ -129,7 +129,7 @@ import {
   parseNeonWorkboardRpcRequest,
   runNeonWorkboardGatewayMethod
 } from "../workboard/workboardGateway.js";
-import type { TNeonChannel } from "../harness/types.js";
+import { isNeonChannel, type TNeonChannel } from "../harness/types.js";
 import {
   attachNeonGatewayWebSocketServer,
   type INeonGatewayWebSocketServerHandle
@@ -2217,19 +2217,9 @@ function readBodyText(value: unknown, key: string): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-const NEON_CHAT_SEND_CHANNELS: readonly TNeonChannel[] = [
-  "discord",
-  "telegram",
-  "whatsapp",
-  "slack",
-  "webchat",
-  "cli",
-  "device"
-];
-
 function readBodyChannel(value: unknown): TNeonChannel | undefined {
   const channel = readBodyText(value, "channel");
-  return NEON_CHAT_SEND_CHANNELS.find((known) => known === channel);
+  return isNeonChannel(channel) ? channel : undefined;
 }
 
 // Parses the chat-send JSON body. Returns undefined only for a non-object body
@@ -2426,18 +2416,8 @@ async function handleNeonFlowPlan(context: IRouteContext): Promise<void> {
   writeJson(context.response, 200, planNeonFlowExecution(flow));
 }
 
-const neonContextChannelSet = new Set<TNeonChannel>([
-  "discord",
-  "telegram",
-  "whatsapp",
-  "slack",
-  "webchat",
-  "cli",
-  "device"
-]);
-
 function isNeonContextChannel(value: string | undefined): value is TNeonChannel {
-  return value !== undefined && neonContextChannelSet.has(value as TNeonChannel);
+  return isNeonChannel(value);
 }
 
 async function handleNeonContextPack(context: IRouteContext): Promise<void> {

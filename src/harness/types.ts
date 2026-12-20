@@ -1,7 +1,13 @@
 // Adapted from NK Design's Neon runtime for Neonika.
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
-export type TNeonChannel = "discord" | "telegram" | "whatsapp" | "slack" | "webchat" | "cli" | "device";
+/** Every channel a run can come from or go to; a new channel is added here only. */
+export const NEON_CHANNELS = ["discord", "telegram", "whatsapp", "slack", "webchat", "cli", "device"] as const;
+export type TNeonChannel = (typeof NEON_CHANNELS)[number];
+
+export function isNeonChannel(value: unknown): value is TNeonChannel {
+  return typeof value === "string" && (NEON_CHANNELS as readonly string[]).includes(value);
+}
 export type THarnessRunMode = "read-only" | "write";
 export type TMemoryAttachmentState = "attached" | "skipped" | "failed";
 export type TAgentRuntime = "codex" | "claude" | "hybrid" | "human-gate";

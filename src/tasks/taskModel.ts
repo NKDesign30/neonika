@@ -1,4 +1,4 @@
-import type { TNeonChannel } from "../harness/types.js";
+import { isNeonChannel, type TNeonChannel } from "../harness/types.js";
 
 /**
  * Neonika Tasks data model.
@@ -121,15 +121,7 @@ export function isNeonTaskLinkType(value: unknown): value is TNeonTaskLinkType {
 }
 
 export function isNeonTaskChannel(value: unknown): value is TNeonChannel {
-  return (
-    value === "discord" ||
-    value === "telegram" ||
-    value === "whatsapp" ||
-    value === "slack" ||
-    value === "webchat" ||
-    value === "cli" ||
-    value === "device"
-  );
+  return isNeonChannel(value);
 }
 
 /**

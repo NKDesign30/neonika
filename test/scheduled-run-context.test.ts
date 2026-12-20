@@ -7,7 +7,10 @@ import { describe, it } from "node:test";
 import {
   buildNeonCronShadowRun,
   buildNeonHeartbeatWakeRun,
-  isNeonChatMessageVisibleAsContext
+  deliverNeonScheduledNotice,
+  isNeonChatMessageVisibleAsContext,
+  type INeonChannelRouteRef,
+  type INeonGatewayShadowRun
 } from "../src/index.js";
 
 describe("Chat context of scheduled runs", () => {
@@ -44,5 +47,32 @@ describe("Chat context of scheduled runs", () => {
         assert.equal(isNeonChatMessageVisibleAsContext({ runId: "neon-shadow-0123456789abcdef", direction, deliveryState }), true);
       }
     }
+  });
+});
+
+describe("Channel of a scheduled run", () => {
+  it("records the channel its target names, Slack included, and CLI without a target", async () => {
+    const written: INeonGatewayShadowRun[] = [];
+    const notice = async (deliveryTarget?: INeonChannelRouteRef) =>
+      await deliverNeonScheduledNotice({
+        projectRoot: "/Users/operator/neonika",
+        specification: {
+          runId: `cron-notice-${written.length}`,
+          source: "cron",
+          sourceId: "nightly",
+          agentId: "chaty",
+          goal: "cron nightly paused",
+          content: "Paused.",
+          receivedAt: "2027-03-29T05:31:00.000Z",
+          ...(deliveryTarget ? { deliveryTarget } : {})
+        },
+        writeRun: async (_root, run) => {
+          written.push(run);
+        }
+      });
+
+    assert.equal((await notice({ channel: "slack", accountId: "default", to: "C0123456789", chatType: "channel" })).run.request.channel, "slack");
+    assert.equal((await notice({ channel: "discord", accountId: "default", to: "900000000000000014", chatType: "channel" })).run.request.channel, "discord");
+    assert.equal((await notice()).run.request.channel, "cli");
   });
 });
