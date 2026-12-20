@@ -1,4 +1,4 @@
-export type TNeonChannel = "discord" | "telegram" | "whatsapp" | "webchat" | "cli" | "device";
+export type TNeonChannel = "discord" | "telegram" | "whatsapp" | "slack" | "webchat" | "cli" | "device";
 export type THarnessRunMode = "read-only" | "write";
 export type TMemoryAttachmentState = "attached" | "skipped" | "failed";
 export type TAgentRuntime = "codex" | "claude" | "hybrid" | "human-gate";

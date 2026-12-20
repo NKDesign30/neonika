@@ -27,7 +27,7 @@ repository's MIT license.
 
 ## NK Design Neon Runtime
 
-The Memory, live-indexer and redaction hardening below was adapted from NK Design's
+The Memory, live-indexer, redaction hardening and Slack channel below was adapted from NK Design's
 first-party Neon runtime for Neonika. Copyright (c) NK Design; included with
 owner permission under this repository's MIT license.
 
@@ -35,6 +35,14 @@ owner permission under this repository's MIT license.
 | --- | --- |
 | `src/indexer/memoryIndexActivity.ts` | Redacted live-indexer activity snapshots |
 | `src/harness/redaction.ts` | Vendor token, PEM and linear redaction rules |
+| `src/channels/slackInbound.ts` | Slack event parsing and default-deny admission |
+| `src/channels/slackChannelDispatch.ts` | Slack run dispatch and exactly-once reply |
+| `src/gateway/slackOutboundGate.ts` | Slack reply gate on the persisted canary arming |
+| `src/gateway/slackReplyFormat.ts` | Markdown to Slack mrkdwn |
+| `src/gateway/slackSocketMode.ts` | Socket Mode client with acknowledgement and backoff |
+| `src/gateway/slackTap.ts` | Slack tap event handler and process wiring |
+| `src/gateway/slackTapConfig.ts` | Slack tap configuration from the environment |
+| `src/gateway/slackWebApi.ts` | Slack Web API calls for identity, socket URL and replies |
 | `src/indexer/summaryQualityCli.ts` | Callable summary-quality entry point |
 | `src/memory/memoryMaintenanceGate.ts` | Shared maintenance safety gate |
 | `src/memory/neonMemoryDbOpen.ts` | SQLite open policy |
@@ -46,6 +54,9 @@ owner permission under this repository's MIT license.
 | `test/neon-memory-embedding-backfill.test.ts` | Backfill coverage |
 | `test/redaction-linear-rules.test.ts` | Linear rule and backtracking coverage |
 | `test/redaction-vendor-tokens.test.ts` | Vendor token coverage |
+| `test/slack-channel-dispatch.test.ts` | Slack dispatch and reply format coverage |
+| `test/slack-inbound.test.ts` | Slack configuration, parsing and admission coverage |
+| `test/slack-tap.test.ts` | Socket Mode, Web API, tap and outbound gate coverage |
 | `test/summary-quality-cli.test.ts` | Summary CLI coverage |
 
 ## Matt Pocock Skills

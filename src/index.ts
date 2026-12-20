@@ -198,6 +198,57 @@ export {
   type INeonWhatsAppTapLock
 } from "./channels/whatsappTapLock.js";
 export {
+  adaptSlackEventToChannelInbound,
+  decideNeonSlackInbound,
+  normalizeNeonSlackContent,
+  parseNeonSlackMessageEvent,
+  type INeonSlackInboundPolicy,
+  type INeonSlackMessageEvent
+} from "./channels/slackInbound.js";
+export {
+  resolveNeonSlackTapConfig,
+  type INeonSlackTapConfig,
+  type TNeonSlackReplyPlacement
+} from "./gateway/slackTapConfig.js";
+export { chunkNeonSlackReply, formatNeonSlackMrkdwn } from "./gateway/slackReplyFormat.js";
+export {
+  createNeonSlackGatewayMessage,
+  dispatchNeonSlackMessage,
+  resolveSlackThreadTs,
+  type INeonSlackDispatchDependencies,
+  type INeonSlackDispatchInput,
+  type INeonSlackDispatchResult,
+  type INeonSlackReplyTransport,
+  type TNeonSlackDispatchState
+} from "./channels/slackChannelDispatch.js";
+export {
+  createNeonSlackReplyTransport,
+  fetchNeonSlackIdentity,
+  openNeonSlackSocketUrl,
+  type INeonSlackIdentity,
+  type INeonSlackWebApiOptions
+} from "./gateway/slackWebApi.js";
+export {
+  createNeonSlackWsSocket,
+  runNeonSlackSocketMode,
+  type INeonSlackSocket,
+  type INeonSlackSocketModeOptions,
+  type TNeonSlackSocketStatus
+} from "./gateway/slackSocketMode.js";
+export {
+  resolveNeonSlackOutboundStage,
+  resolveNeonSlackOutboundStageFromState
+} from "./gateway/slackOutboundGate.js";
+export {
+  assertNeonSlackTapWorkspace,
+  createNeonSlackInboundReplayGuard,
+  createNeonSlackTapEventHandler,
+  runNeonSlackTap,
+  type INeonSlackTapHandlerOptions,
+  type IRunNeonSlackTapOptions,
+  type TNeonSlackTapOutcome
+} from "./gateway/slackTap.js";
+export {
   createNeonAutomationSnapshot,
   evaluateNeonCronRunIntent,
   renderNeonAutomationCronJobReport,

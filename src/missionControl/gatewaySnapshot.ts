@@ -352,6 +352,7 @@ function isNeonChannel(value: unknown): value is INeonGatewayRunSummary["channel
     value === "discord" ||
     value === "telegram" ||
     value === "whatsapp" ||
+    value === "slack" ||
     value === "webchat" ||
     value === "cli" ||
     value === "device"

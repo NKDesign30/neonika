@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Made Slack a live channel: `slack-tap` connects over Socket Mode with
+  default-deny team, channel and sender allowlists, records terminal shadow
+  runs, and replies through the Web API only when the tap's reply switch is on
+  and the persisted canary arming allows the channel.
+
 ## [0.6.1] - 2026-08-12
 
 - Aligned the default Retire evidence root with the runtime-service setup root

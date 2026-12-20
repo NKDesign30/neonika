@@ -21,7 +21,7 @@ const DEFAULT_OWNER_ID = "workboard-autopilot";
 const DEFAULT_TTL_SECONDS = 30 * 60;
 const DEFAULT_MAX_CARDS = 1;
 const DEFAULT_MAX_RECORDS = 2000;
-const neonChannels: readonly TNeonChannel[] = ["discord", "telegram", "whatsapp", "webchat", "cli", "device"];
+const neonChannels: readonly TNeonChannel[] = ["discord", "telegram", "whatsapp", "slack", "webchat", "cli", "device"];
 
 export type TNeonWorkboardAutoDispatchState = "empty" | "processed";
 export type TNeonWorkboardAutoDispatchItemState = "completed" | "blocked" | "claim-skipped";

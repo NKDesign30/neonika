@@ -10,6 +10,8 @@ import { text as readStreamText } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
 import { runNeonSummaryQualityCheck } from "./indexer/summaryQualityCli.js";
+import { runNeonSlackTap } from "./gateway/slackTap.js";
+import { resolveNeonSlackTapConfig } from "./gateway/slackTapConfig.js";
 
 import { ThreadAutoArchiveDuration, type ChatInputCommandInteraction, type Message } from "discord.js";
 import WebSocket, { type RawData as WsRawData } from "ws";
@@ -925,6 +927,11 @@ const commands: Record<string, ICommand> = {
   "discord-shadow-tap": {
     description: "Connect a Discord bot as a shadow-only tap without sending replies.",
     run: runDiscordShadowTap
+  },
+  "slack-tap": {
+    description:
+      "Connect a Slack app over Socket Mode as a shadow tap. Replies only with NEON_SLACK_TAP_REPLY and an armed canary for the channel.",
+    run: runSlackTap
   },
   "discord-ingress-codex-live-smoke": {
     description:
@@ -5205,6 +5212,35 @@ async function runDeliveryDispatchSmoke(): Promise<string> {
   } finally {
     await rm(projectRoot, { force: true, recursive: true });
   }
+}
+
+/**
+ * Slack counterpart of the Discord tap: same harness and memory, reached over
+ * Socket Mode. Tokens come from the environment only; the per-event logic and
+ * the socket wiring live in gateway/slackTap.ts.
+ */
+async function runSlackTap(): Promise<undefined> {
+  const config = resolveNeonSlackTapConfig(process.env);
+  const harness =
+    config.harnessMode === "dry"
+      ? createDryRunHarness()
+      : createDiscordCodexTapHarness(createNeonInFlightRunRegistry({ gate: resolveNeonInFlightRunGate() }));
+  const roster = await loadNeonAgentProfiles(process.cwd());
+  const stop = new AbortController();
+  process.once("SIGTERM", () => stop.abort());
+  process.once("SIGINT", () => stop.abort());
+
+  await runNeonSlackTap({
+    config,
+    projectRoot: process.cwd(),
+    env: process.env,
+    harness,
+    resolveMemory: createDiscordMemoryResolver(roster.profiles),
+    agentProfiles: roster.profiles,
+    signal: stop.signal,
+    log: (line) => console.log(line)
+  });
+  return undefined;
 }
 
 async function runDiscordShadowTap(): Promise<undefined> {
@@ -14602,6 +14638,7 @@ function resolveContextChannel(value: string | undefined): TNeonChannel {
     case "discord":
     case "telegram":
     case "whatsapp":
+    case "slack":
     case "webchat":
     case "device":
       return value;

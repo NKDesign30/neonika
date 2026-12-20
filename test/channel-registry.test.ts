@@ -16,7 +16,7 @@ async function createTempProjectRoot(): Promise<string> {
 }
 
 describe("Neon channel registry", () => {
-  it("folds the manifest catalog into a read-only snapshot with two live shadow transports", async () => {
+  it("folds the manifest catalog into a read-only snapshot with three live shadow transports", async () => {
     const projectRoot = await createTempProjectRoot();
 
     try {
@@ -27,8 +27,8 @@ describe("Neon channel registry", () => {
 
       assert.equal(snapshot.entries.length, 6);
       assert.equal(snapshot.totals.total, 6);
-      assert.equal(snapshot.totals.live, 2);
-      assert.equal(snapshot.totals.gated, 4);
+      assert.equal(snapshot.totals.live, 3);
+      assert.equal(snapshot.totals.gated, 3);
       assert.equal(snapshot.totals.suppressed, 6);
       assert.equal(snapshot.referenceImplementation, "src/channels/registry.ts");
 
@@ -45,6 +45,12 @@ describe("Neon channel registry", () => {
       assert.equal(whatsapp.runtime.liveStatus, "live");
       assert.equal(whatsapp.runtime.inbound, "disabled");
       assert.equal(whatsapp.runtime.delivery, "suppressed");
+      const slack = snapshot.entries.find((entry) => entry.manifest.id === "slack");
+      assert.ok(slack);
+      assert.equal(slack.runtime.liveStatus, "live");
+      assert.equal(slack.runtime.inbound, "disabled");
+      assert.equal(slack.runtime.delivery, "suppressed");
+      assert.equal(slack.runtime.authState, undefined);
     } finally {
       await rm(projectRoot, { force: true, recursive: true });
     }
@@ -56,10 +62,10 @@ describe("Neon channel registry", () => {
     try {
       const snapshot = await createNeonChannelRegistrySnapshot(projectRoot, { env: {} });
       const gated = snapshot.entries.filter(
-        (entry) => entry.manifest.id !== "discord" && entry.manifest.id !== "whatsapp"
+        (entry) => !["discord", "slack", "whatsapp"].includes(entry.manifest.id)
       );
 
-      assert.equal(gated.length, 4);
+      assert.equal(gated.length, 3);
       for (const entry of gated) {
         assert.equal(entry.runtime.liveStatus, "gated");
         assert.equal(entry.runtime.inbound, "gated");
@@ -92,6 +98,7 @@ describe("Neon channel registry", () => {
       assert.match(report, /Neonika Channel Registry: ready/);
       assert.match(report, /discord: live/);
       assert.match(report, /whatsapp: live/);
+      assert.match(report, /slack: live/);
       assert.match(report, /telegram: gated/);
       assert.doesNotMatch(report, new RegExp(secretToken));
       assert.doesNotMatch(JSON.stringify(snapshot), new RegExp(secretToken));
@@ -130,6 +137,42 @@ describe("Neon channel registry", () => {
 
       assert.equal(whatsapp?.runtime.authState, "ready");
       assert.equal(whatsapp?.runtime.inbound, "live-tap");
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("reports Slack ready once the tap config resolves, without serializing either token", async () => {
+    const projectRoot = await createTempProjectRoot();
+    const botToken = ["xoxb", "1234567890", "registrybottoken"].join("-");
+    const appToken = ["xapp", "1", "A0REGISTRY", "registryapptoken"].join("-");
+    const slackEnv = {
+      NEON_SLACK_BOT_TOKEN: botToken,
+      NEON_SLACK_APP_TOKEN: appToken,
+      NEON_SLACK_ALLOWED_TEAMS: "T1",
+      NEON_SLACK_ALLOWED_CHANNELS: "C1",
+      NEON_SLACK_ALLOWED_USERS: "UOWNER"
+    };
+
+    try {
+      const ready = await createNeonChannelRegistrySnapshot(projectRoot, { env: slackEnv });
+      const readySlack = ready.entries.find((entry) => entry.manifest.id === "slack");
+      assert.equal(readySlack?.runtime.inbound, "live-tap");
+      assert.equal(readySlack?.runtime.authState, "ready");
+      assert.equal(readySlack?.runtime.delivery, "suppressed");
+
+      const { NEON_SLACK_ALLOWED_USERS: _users, ...withoutSenders } = slackEnv;
+      const incomplete = await createNeonChannelRegistrySnapshot(projectRoot, { env: withoutSenders });
+      const incompleteSlack = incomplete.entries.find((entry) => entry.manifest.id === "slack");
+      assert.equal(incompleteSlack?.runtime.inbound, "disabled");
+      assert.equal(incompleteSlack?.runtime.authState, "needs-config");
+      assert.ok(incompleteSlack?.runtime.notes.some((note) => note.includes("NEON_SLACK_ALLOWED_USERS")));
+
+      for (const snapshot of [ready, incomplete]) {
+        const serialized = `${JSON.stringify(snapshot)}\n${renderNeonChannelRegistryReport(snapshot)}`;
+        assert.ok(!serialized.includes(botToken));
+        assert.ok(!serialized.includes(appToken));
+      }
     } finally {
       await rm(projectRoot, { force: true, recursive: true });
     }

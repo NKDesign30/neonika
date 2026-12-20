@@ -24,21 +24,21 @@ describe("Neon channel manifest catalog", () => {
     assert.equal(neonChannelManifests[0]?.id, "discord");
   });
 
-  it("keeps Discord and WhatsApp live for shadow ingress and gates the rest", () => {
+  it("keeps Discord, Slack and WhatsApp live for shadow ingress and gates the rest", () => {
     const totals = summarizeNeonChannelManifests();
 
     assert.equal(totals.total, 6);
-    assert.equal(totals.live, 2);
-    assert.equal(totals.gated, 4);
+    assert.equal(totals.live, 3);
+    assert.equal(totals.gated, 3);
 
     const live = neonChannelManifests.filter((manifest) => manifest.liveStatus === "live");
     assert.deepEqual(
       live.map((manifest) => manifest.id),
-      ["discord", "whatsapp"]
+      ["discord", "slack", "whatsapp"]
     );
   });
 
-  it("allows only the two wired login policies; every gated platform is no-new-login", () => {
+  it("allows only the three wired login policies; every gated platform is no-new-login", () => {
     for (const manifest of neonChannelManifests) {
       if (manifest.id === "discord") {
         assert.equal(manifest.loginPolicy, "existing-discord-session");
@@ -46,6 +46,10 @@ describe("Neon channel manifest catalog", () => {
       } else if (manifest.id === "whatsapp") {
         assert.equal(manifest.loginPolicy, "linked-device-qr");
         assert.equal(manifest.transport, "baileys");
+        assert.equal(manifest.liveStatus, "live");
+      } else if (manifest.id === "slack") {
+        assert.equal(manifest.loginPolicy, "slack-app-tokens");
+        assert.equal(manifest.transport, "slack-socket-mode");
         assert.equal(manifest.liveStatus, "live");
       } else {
         assert.equal(
@@ -70,6 +74,18 @@ describe("Neon channel manifest catalog", () => {
     assert.ok(telegram);
     assert.equal(telegram.inbound.slashCommands, true);
     assert.equal(telegram.inbound.threads, false);
+
+    // Slack reports what the tap handles: text in threads, no slash commands or files.
+    const slack = getNeonChannelManifest("slack");
+    assert.ok(slack);
+    assert.deepEqual(slack.inbound, {
+      messages: true,
+      mentions: true,
+      threads: true,
+      slashCommands: false,
+      attachments: false
+    });
+    assert.deepEqual(slack.outbound, { text: true, attachments: false, reactions: false, threads: true });
 
     const discord = getNeonChannelManifest("discord");
     assert.ok(discord);
