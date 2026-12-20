@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Mission Control: the cron view shows each job's time zone, next run in the
+  job's own wall clock, prompt preview, agent, active hours, quiet flag,
+  failure count, backoff and pause; `/api/neon-cron` carries these fields,
+  with prompts only as redacted previews. A proposals card lists schedules
+  waiting for the owner and says so when the cron API carries none.
 - Made the cron daemon run a missed job once, for its latest window, and skip
   windows older than 24 h, instead of replaying every window after downtime; a
   `NO_REPLY` answer now ends the turn silently, failed turns back off (1, 5, 15,
