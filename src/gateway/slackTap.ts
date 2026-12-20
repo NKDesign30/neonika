@@ -29,6 +29,7 @@ import {
   type INeonDiscordInboundReplayGuard
 } from "./discordInboundReplayGuard.js";
 import { resolveGatewayStatePaths } from "./runStore.js";
+import { withNeonRunStallWatchdog, type INeonRunStallWatchdogOptions } from "./runStallWatchdog.js";
 import { createNeonSessionActorQueue } from "./sessionActorQueue.js";
 import { resolveNeonSlackOutboundStageFromState } from "./slackOutboundGate.js";
 import { runNeonSlackSocketMode, type INeonSlackSocket } from "./slackSocketMode.js";
@@ -181,6 +182,23 @@ export interface IRunNeonSlackTapOptions {
   readonly log: (line: string) => void;
   readonly webApi?: INeonSlackWebApiOptions;
   readonly createSocket?: (url: string) => INeonSlackSocket;
+}
+
+/**
+ * The Slack tap's agent harness: the dry harness as it is, or Codex under the
+ * stall watchdog, as the Discord taps run it. The CLI brings its own Codex
+ * factory and interrupt; the wrapping happens here, so the tap cannot run
+ * Codex unwatched.
+ */
+export function createNeonSlackTapHarness(options: {
+  readonly harnessMode: INeonSlackTapConfig["harnessMode"];
+  readonly createDryHarness: () => ICodexHarness;
+  readonly createCodexHarness: () => ICodexHarness;
+  readonly watchdog: INeonRunStallWatchdogOptions;
+}): ICodexHarness {
+  return options.harnessMode === "dry"
+    ? options.createDryHarness()
+    : withNeonRunStallWatchdog(options.createCodexHarness(), options.watchdog);
 }
 
 /**

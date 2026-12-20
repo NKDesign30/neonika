@@ -13,6 +13,7 @@ import {
   createNeonChatSnapshot,
   createNeonReplaySnapshot,
   createNeonRunStallMarkerEvent,
+  createNeonSlackTapHarness,
   writeNeonGatewayRunLatest,
   createNeonInFlightRunRegistry,
   decideNeonRunStall,
@@ -718,6 +719,27 @@ async function drain(): Promise<void> {
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
+
+describe("Slack tap harness", () => {
+  it("runs Codex under the stall watchdog and the dry harness as it is", async () => {
+    const env = createEnv();
+    const codex = new ScriptedHarness([hang(env.registry), answer("Fertig nach neuem Anlauf.")]);
+    const dry = new ScriptedHarness([answer("dry")]);
+    const factories = { createDryHarness: () => dry, createCodexHarness: () => codex, watchdog: env.options() };
+
+    assert.equal(createNeonSlackTapHarness({ harnessMode: "dry", ...factories }), dry);
+
+    const watched = createNeonSlackTapHarness({ harnessMode: "codex", ...factories });
+    const pending = watched.run(env.input());
+    await waitFor(() => codex.inputs.length === 1);
+    await env.advance(2 * MIN);
+    await env.advance(4 * MIN);
+    const result = await pending;
+
+    assert.deepEqual(env.stages(), ["warning", "abort", "recovery-start"]);
+    assert.equal(result.finalText, "Fertig nach neuem Anlauf.");
+  });
+});
 
 describe("Watchdog markers in Mission Control", () => {
   it("keep out of the activity, chat and replay views", async () => {

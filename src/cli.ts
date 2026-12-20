@@ -10,8 +10,6 @@ import { text as readStreamText } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
 import { runNeonSummaryQualityCheck } from "./indexer/summaryQualityCli.js";
-import { runNeonSlackTap } from "./gateway/slackTap.js";
-import { resolveNeonSlackTapConfig } from "./gateway/slackTapConfig.js";
 import { isNeonChatMessageVisibleAsContext } from "./automation/scheduledAgentExecution.js";
 import { runNeonCronProposeCommand } from "./automation/scheduledTurnProposals.js";
 import {
@@ -610,7 +608,10 @@ import {
   renderCutoverPlan,
   renderNeonSdkManifest,
   renderProductManifest,
-  describeNeonGatewayAllowedHostProblem
+  describeNeonGatewayAllowedHostProblem,
+  createNeonSlackTapHarness,
+  resolveNeonSlackTapConfig,
+  runNeonSlackTap
 } from "./index.js";
 import { createNeonPeekabooAppServerRequestHandler } from "./tools/peekabooDynamicTool.js";
 import {
@@ -5293,10 +5294,17 @@ async function runDeliveryDispatchSmoke(): Promise<string> {
  */
 async function runSlackTap(): Promise<undefined> {
   const config = resolveNeonSlackTapConfig(process.env);
-  const harness =
-    config.harnessMode === "dry"
-      ? createDryRunHarness()
-      : createDiscordTapWatchedHarness(createNeonInFlightRunRegistry({ gate: resolveNeonInFlightRunGate() }));
+  const inFlightRuns = createNeonInFlightRunRegistry({ gate: resolveNeonInFlightRunGate() });
+  const harness = createNeonSlackTapHarness({
+    harnessMode: config.harnessMode,
+    createDryHarness: createDryRunHarness,
+    createCodexHarness: () => createDiscordCodexTapHarness(inFlightRuns),
+    watchdog: {
+      config: resolveNeonRunStallWatchdogConfig(process.env),
+      inFlightRuns,
+      interruptRun: interruptDiscordTapCodexTurn
+    }
+  });
   const roster = await loadNeonAgentProfiles(process.cwd());
   const stop = new AbortController();
   process.once("SIGTERM", () => stop.abort());
@@ -7137,8 +7145,8 @@ function createDiscordCodexTapHarness(
     : harness;
 }
 
-// Codex runs the Discord tap and its scheduled agent runs answer through.
-// WhatsApp, Workboard, shadow-run and the live smokes keep the plain harness.
+// The Discord tap's Codex harness under the stall watchdog: a stalled turn
+// gets one recovery turn instead of hanging until the turn timeout.
 function createDiscordTapWatchedHarness(
   inFlightRuns: INeonInFlightRunRegistry,
   override: Pick<INeonDiscordCapacityRuntime, "model" | "effort"> | undefined = undefined,

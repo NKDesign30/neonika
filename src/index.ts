@@ -243,6 +243,7 @@ export {
   assertNeonSlackTapWorkspace,
   createNeonSlackInboundReplayGuard,
   createNeonSlackTapEventHandler,
+  createNeonSlackTapHarness,
   runNeonSlackTap,
   type INeonSlackTapHandlerOptions,
   type IRunNeonSlackTapOptions,
