@@ -1095,7 +1095,6 @@ export {
 } from "./nodes/neonNodeRunner.js";
 export {
   approveNeonNodeRunnerServiceAction,
-  NEON_NODE_RUNNER_SERVICE_LABEL,
   createNeonNodeRunnerServiceActionSnapshot,
   createNeonNodeRunnerServiceCanarySnapshot,
   createNeonNodeRunnerServiceSnapshot,
@@ -2675,9 +2674,12 @@ export {
   createDefaultNeonLogTailRuntime,
   createNeonLogCatalogSnapshot,
   isNeonLogServiceId,
+  neonLogLocationsUnder,
   parseNeonLogTailLines,
   readNeonLogTail,
+  resolveNeonLogLocations,
   type INeonLogCatalogEntry,
+  type INeonLogLocations,
   type INeonLogCatalogSnapshot,
   type INeonLogSourceSummary,
   type INeonLogTailLine,

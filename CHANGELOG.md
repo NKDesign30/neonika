@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- The Mission Control logs view reads the runtime logs under the config root
+  and the node runner logs where this install's LaunchAgent writes them, so
+  `mission-control-serve` from a checkout and `runtime-service-run` show the
+  same sources; before, each start mode found only one of them. `--config-root`
+  now also sets `NEONIKA_CONFIG_ROOT` for the process when it is unset.
+- `service-audit`, Doctor and the logs view count the node runner LaunchAgent
+  as Neonika's only when its plist starts this install's `cli.js`, instead of
+  auditing any runner under the shared label (such as another checkout's). The
+  label constant is no longer exported.
 - The Discord progress card shows the elapsed minutes before the first step
   too, so a run that thinks for minutes no longer sits at "Wird vorbereitet …"
   without a clock.

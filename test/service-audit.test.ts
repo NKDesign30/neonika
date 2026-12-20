@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 
 import {
@@ -17,6 +17,8 @@ import {
   renderNeonDoctorExplainReport,
   renderNeonServiceAuditReport,
   resolveNeonServiceAuditChildEnv,
+  renderNeonNodeRunnerServicePlist,
+  resolveNeonNodeRunnerServicePaths,
   resolveNeonServiceAuditTargets,
   type INeonServiceAuditEntry,
   type INeonServiceAuditSnapshot,
@@ -637,32 +639,58 @@ describe("Neonika service audit — systemd user manager", () => {
 });
 
 describe("Neonika service audit — targets", () => {
+  it("audits the node runner LaunchAgent only when it starts this install", async () => {
+    const base = await mkdtemp(join(tmpdir(), "neonika-service-audit-runner-"));
+    try {
+      const configRoot = join(base, "config");
+      const homeDir = join(base, "home");
+      const runnerRoot = join(base, "checkout");
+      const paths = resolveNeonNodeRunnerServicePaths(runnerRoot, { homeDir });
+      const resolveTargets = async (cliPath: string) =>
+        (await resolveNeonServiceAuditTargets({ platform: "darwin", configRoot, homeDir, cliPath })).services;
+
+      assert.deepEqual(await resolveTargets(paths.cliPath), ["com.neonika.runtime"], "no LaunchAgent installed");
+      await mkdir(dirname(paths.launchAgentPath), { recursive: true });
+      await writeFile(paths.launchAgentPath, renderNeonNodeRunnerServicePlist({ projectRoot: runnerRoot, paths }), "utf8");
+      assert.deepEqual(await resolveTargets(paths.cliPath), ["com.neonika.runtime", "com.neon.core.node-runner"]);
+      assert.deepEqual(await resolveTargets(join(base, "other", "dist", "src", "cli.js")), ["com.neonika.runtime"], "another install's runner");
+    } finally {
+      await rm(base, { force: true, recursive: true });
+    }
+  });
+
   it("audits the runtime service and node runner Neonika installs, by their configured labels", async () => {
     const configRoot = await mkdtemp(join(tmpdir(), "neonika-service-audit-targets-"));
     const manifestDir = join(configRoot, "state", "runtime-service");
     const manifestPath = join(manifestDir, "manifest.json");
+    const homeDir = join(configRoot, "home");
+    const runnerPaths = resolveNeonNodeRunnerServicePaths(configRoot, { homeDir });
+    await mkdir(dirname(runnerPaths.launchAgentPath), { recursive: true });
+    await writeFile(runnerPaths.launchAgentPath, renderNeonNodeRunnerServicePlist({ projectRoot: configRoot, paths: runnerPaths }), "utf8");
+    const targetsFor = async (platform: string) =>
+      await resolveNeonServiceAuditTargets({ platform, configRoot, homeDir, cliPath: runnerPaths.cliPath });
 
     try {
-      assert.deepEqual(await resolveNeonServiceAuditTargets({ platform: "darwin", configRoot }), {
+      assert.deepEqual(await targetsFor("darwin"), {
         services: ["com.neonika.runtime", "com.neon.core.node-runner"],
         errors: []
       });
-      assert.deepEqual(await resolveNeonServiceAuditTargets({ platform: "linux", configRoot }), {
+      assert.deepEqual(await targetsFor("linux"), {
         services: ["neonika.service"],
         errors: []
       });
-      assert.deepEqual(await resolveNeonServiceAuditTargets({ platform: "win32", configRoot }), { services: [], errors: [] });
+      assert.deepEqual(await targetsFor("win32"), { services: [], errors: [] });
 
       await mkdir(manifestDir, { recursive: true });
       await writeFile(manifestPath, `${JSON.stringify({ version: 1, manager: "launchd", label: "com.neonika.runtime-alt" })}\n`);
       await chmod(manifestPath, 0o600);
-      assert.deepEqual(await resolveNeonServiceAuditTargets({ platform: "darwin", configRoot }), {
+      assert.deepEqual(await targetsFor("darwin"), {
         services: ["com.neonika.runtime-alt", "com.neon.core.node-runner"],
         errors: []
       });
 
       await writeFile(manifestPath, "{ not json");
-      assert.deepEqual(await resolveNeonServiceAuditTargets({ platform: "darwin", configRoot }), {
+      assert.deepEqual(await targetsFor("darwin"), {
         services: ["com.neonika.runtime", "com.neon.core.node-runner"],
         errors: ["runtime service manifest unreadable; audited the default label"]
       });

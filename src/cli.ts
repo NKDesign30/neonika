@@ -3,7 +3,7 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, platform, tmpdir, userInfo } from "node:os";
 import { createServer as createNetServer } from "node:net";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { DatabaseSync } from "node:sqlite";
 import { text as readStreamText } from "node:stream/consumers";
@@ -609,6 +609,7 @@ import {
   renderNeonSdkManifest,
   renderProductManifest,
   describeNeonGatewayAllowedHostProblem,
+  neonSetupConfigRootEnvKey,
   createNeonSlackTapHarness,
   resolveNeonSlackTapConfig,
   runNeonSlackTap
@@ -1710,7 +1711,7 @@ const commands: Record<string, ICommand> = {
   },
   "service-audit": {
     description:
-      "Read-only audit of the services Neonika installs (runtime LaunchAgent and node runner on macOS, the runtime unit in the systemd user manager on Linux): crash loops, non-executable programs, failed runs. Never restarts or edits a service. --json prints the snapshot; --config-root picks the runtime-service manifest.",
+      "Read-only audit of the services Neonika installs (runtime LaunchAgent on macOS, plus the node runner LaunchAgent when it starts this install; the runtime unit in the systemd user manager on Linux): crash loops, non-executable programs, failed runs. Never restarts or edits a service. --json prints the snapshot; --config-root picks the runtime-service manifest.",
     run: runServiceAudit
   },
   "doctor-fix-smoke": {
@@ -1831,6 +1832,11 @@ if (cliArgs.includes("-h") || cliArgs.includes("--help")) {
 }
 
 async function loadNeonSetupEnvironment(configRoot?: string): Promise<void> {
+  // A --config-root flag is the config root of everything this process reads,
+  // such as the gateway's log view under runtime-service-run; a set env wins.
+  if (configRoot?.trim() && !process.env[neonSetupConfigRootEnvKey]?.trim()) {
+    process.env[neonSetupConfigRootEnvKey] = resolve(configRoot.trim());
+  }
   const config = await readNeonSetupConfig(configRoot);
   if (config === undefined) {
     return;

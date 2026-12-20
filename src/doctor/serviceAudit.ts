@@ -101,7 +101,7 @@ interface IDeadlineRunner {
  * or derived from the uid the way pam_systemd sets it.
  */
 export function resolveNeonServiceAuditChildEnv(
-  platform: NodeJS.Platform | string,
+  platform: string,
   env: Readonly<Record<string, string | undefined>>,
   uid: number | undefined
 ): Readonly<Record<string, string>> {

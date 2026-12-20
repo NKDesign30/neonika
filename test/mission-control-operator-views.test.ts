@@ -25,6 +25,9 @@ import {
   projectNeonLogServiceStates,
   readFileTailLines,
   readNeonLogTail,
+  renderNeonNodeRunnerServicePlist,
+  resolveNeonLogLocations,
+  resolveNeonNodeRunnerServicePaths,
   recordNeonDeliveryApproval,
   resolveNeonDiscordPlanApprovalSessionPath,
   resolveNeonGatewayHostPolicy,
@@ -237,6 +240,52 @@ describe("log tail", () => {
       assert.deepEqual({ stale: tail.stale, lastWrittenAt: tail.lastWrittenAt }, { stale: true, lastWrittenAt: days(95).toISOString() });
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("finds runtime logs under the config root and node runner logs where this install's LaunchAgent writes them", async () => {
+    const base = await createTempRoot();
+    try {
+      const configRoot = join(base, "config");
+      const checkout = join(base, "checkout");
+      const runnerRoot = join(base, "runner");
+      const homeDir = join(base, "home");
+      await writeLog(configRoot, "state/runtime-service/runtime.log", "runtime ready\n");
+      await writeLog(runnerRoot, "state/nodes/node-runner-service.log", "runner ready\n");
+      await writeLog(checkout, "state/nodes/node-runner-service.log", "stale copy\n");
+      const runnerPaths = resolveNeonNodeRunnerServicePaths(runnerRoot, { homeDir });
+      await mkdir(dirname(runnerPaths.launchAgentPath), { recursive: true });
+      await writeFile(runnerPaths.launchAgentPath, renderNeonNodeRunnerServicePlist({ projectRoot: runnerRoot, paths: runnerPaths }), "utf8");
+
+      // mission-control-serve from a checkout and runtime-service-run (cwd = config root) read the same files.
+      for (const projectRoot of [checkout, configRoot]) {
+        const locations = await resolveNeonLogLocations(projectRoot, {
+          env: { NEONIKA_CONFIG_ROOT: configRoot },
+          homeDir,
+          cliPath: runnerPaths.cliPath
+        });
+        const catalog = await createNeonLogCatalogSnapshot(locations, fakeRuntime());
+        assert.deepEqual(
+          catalog.services.filter((service) => service.available).map((service) => service.id),
+          ["runtime", "node-runner"],
+          projectRoot
+        );
+        const runner = await readNeonLogTail(locations, { service: "node-runner", lines: 5 }, fakeRuntime());
+        assert.deepEqual(runner.lines.map((line) => line.text), ["runner ready"], projectRoot);
+        const runtimeTail = await readNeonLogTail(locations, { service: "runtime", lines: 5 }, fakeRuntime());
+        assert.deepEqual(runtimeTail.lines.map((line) => line.text), ["runtime ready"], projectRoot);
+      }
+
+      // Another install's runner under the same label is not this one's.
+      const foreign = await resolveNeonLogLocations(checkout, {
+        env: { NEONIKA_CONFIG_ROOT: configRoot },
+        homeDir,
+        cliPath: join(base, "other", "dist", "src", "cli.js")
+      });
+      const foreignTail = await readNeonLogTail(foreign, { service: "node-runner", lines: 5 }, fakeRuntime());
+      assert.deepEqual(foreignTail.lines.map((line) => line.text), ["stale copy"]);
+    } finally {
+      await rm(base, { recursive: true, force: true });
     }
   });
 
@@ -549,8 +598,12 @@ describe("gateway host allowlist", () => {
 describe("operator endpoints over HTTP", () => {
   it("serves the three read-only endpoints and rejects unknown log sources, lines and writes", async () => {
     const root = await createTempRoot();
+    const previousConfigRoot = process.env["NEONIKA_CONFIG_ROOT"];
+    // The runtime log lives under the config root, not under the gateway's project root.
+    const configRoot = join(root, "config");
+    process.env["NEONIKA_CONFIG_ROOT"] = configRoot;
     try {
-      await writeLog(root, "state/runtime-service/runtime.log", `ready ${fakeSecret}\n`);
+      await writeLog(configRoot, "state/runtime-service/runtime.log", `ready ${fakeSecret}\n`);
       const handle = await listenNeonGatewayHttpServer({ projectRoot: root }, { host: "127.0.0.1", port: 0 });
 
       try {
@@ -594,6 +647,11 @@ describe("operator endpoints over HTTP", () => {
         await handle.close();
       }
     } finally {
+      if (previousConfigRoot === undefined) {
+        delete process.env["NEONIKA_CONFIG_ROOT"];
+      } else {
+        process.env["NEONIKA_CONFIG_ROOT"] = previousConfigRoot;
+      }
       await rm(root, { recursive: true, force: true });
     }
   });

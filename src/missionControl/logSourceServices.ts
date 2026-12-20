@@ -91,12 +91,13 @@ async function loadServiceStates(configRoot: string, platform: NodeJS.Platform):
     if (runtime === undefined) {
       return unknownStates;
     }
-    const audit = await createNeonServiceAuditSnapshot({
-      platform,
-      targets: await resolveNeonServiceAuditTargets({ platform, configRoot })
-    });
-    // The node runner is a LaunchAgent; on Linux it is started by hand and not audited.
-    const labels = runtime.manager === "launchd" ? { runtime: runtime.label, "node-runner": NEON_NODE_RUNNER_SERVICE_LABEL } : { runtime: runtime.label };
+    const targets = await resolveNeonServiceAuditTargets({ platform, configRoot });
+    const audit = await createNeonServiceAuditSnapshot({ platform, targets });
+    // The node runner is audited only as this install's LaunchAgent; on Linux it
+    // is started by hand, and another install's runner is not this one's.
+    const labels = targets.services.includes(NEON_NODE_RUNNER_SERVICE_LABEL)
+      ? { runtime: runtime.label, "node-runner": NEON_NODE_RUNNER_SERVICE_LABEL }
+      : { runtime: runtime.label };
     return projectNeonLogServiceStates(audit, labels);
   } catch {
     return unknownStates;

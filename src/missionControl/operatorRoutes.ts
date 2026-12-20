@@ -6,7 +6,13 @@ import type { IncomingMessage } from "node:http";
 import { isLoopbackRemoteAddress } from "../gateway/httpMutationAuth.js";
 import { createNeonNodeDeviceOverviewSnapshot } from "../nodes/neonNodeDeviceOverview.js";
 import { createNeonApprovalInboxSnapshot } from "./approvalInbox.js";
-import { createNeonLogCatalogSnapshot, isNeonLogServiceId, parseNeonLogTailLines, readNeonLogTail } from "./logTail.js";
+import {
+  createNeonLogCatalogSnapshot,
+  isNeonLogServiceId,
+  parseNeonLogTailLines,
+  readNeonLogTail,
+  resolveNeonLogLocations
+} from "./logTail.js";
 
 // GET routes of the Mission Control operator views: approvals, devices and
 // service logs. All read-only; decisions stay with the owner-checked channels
@@ -75,7 +81,7 @@ async function resolveLogResponse(projectRoot: string, params: URLSearchParams):
   const service = params.get("service");
 
   if (service === null) {
-    return { statusCode: 200, payload: await createNeonLogCatalogSnapshot(projectRoot) };
+    return { statusCode: 200, payload: await createNeonLogCatalogSnapshot(await resolveNeonLogLocations(projectRoot)) };
   }
 
   if (!isNeonLogServiceId(service)) {
@@ -87,7 +93,7 @@ async function resolveLogResponse(projectRoot: string, params: URLSearchParams):
     return { statusCode: 400, payload: { error: "invalid-log-lines" } };
   }
 
-  return { statusCode: 200, payload: await readNeonLogTail(projectRoot, { service, lines }) };
+  return { statusCode: 200, payload: await readNeonLogTail(await resolveNeonLogLocations(projectRoot), { service, lines }) };
 }
 
 function isDirectLoopbackPeer(request: IncomingMessage): boolean {

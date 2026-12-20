@@ -4,6 +4,8 @@
 import { lstat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
+import { readNeonNodeRunnerInstalledService } from "../nodes/neonNodeRunnerService.js";
+import { resolveNeonSetupPaths } from "../onboarding/neonSetup.js";
 import { readFileTailLines } from "../text/fileTail.js";
 import {
   readNeonLogServiceStates,
@@ -16,8 +18,9 @@ import { redactNeonOperatorText } from "./operatorText.js";
 // Read-only service log tail for Mission Control (GET /api/neon-logs).
 //
 // Only the sources in NEON_LOG_SOURCES are readable: the log files the
-// supervised runtime (launchd StandardOutPath, systemd StandardOutput=append)
-// and the node-runner LaunchAgent write under the config root. The request
+// supervised runtime writes under the config root (launchd StandardOutPath,
+// systemd StandardOutput=append) and the files this install's node-runner
+// LaunchAgent writes to (its plist), else the gateway root's. The request
 // names a source id, never a path or a unit, and the response never carries a
 // path, a service label or a host name. Every line passes the operator
 // redaction (secret shapes, credential keys, home paths, JIDs, e-mail
@@ -39,7 +42,7 @@ export type TNeonLogLevel = "error" | "warn";
 interface INeonLogSourceDefinition {
   readonly label: string;
   readonly stream: TNeonLogStream;
-  /** Config-root-relative log file. */
+  /** Log file relative to the root the writing service uses. */
   readonly file: string;
   /** The supervised service that writes `file`. */
   readonly service: TNeonLogServiceRole;
@@ -152,6 +155,55 @@ export function parseNeonLogTailLines(raw: string | null): number | undefined {
   return parsed >= 1 ? Math.min(parsed, NEON_LOG_TAIL_MAX_LINES) : undefined;
 }
 
+/** Where each source's file lies on this host. */
+export interface INeonLogLocations {
+  /** Neonika config root: the runtime service writes under it and its manifest names the runtime label. */
+  readonly configRoot: string;
+  readonly files: Readonly<Record<TNeonLogServiceId, string>>;
+  /** Roots shown as `<project>` in stack frames. */
+  readonly roots: readonly string[];
+}
+
+/** Every source under one root: tests and installs where everything lives in one place. */
+export function neonLogLocationsUnder(root: string): INeonLogLocations {
+  const files = Object.fromEntries(logServiceIds.map((id) => [id, join(root, NEON_LOG_SOURCES[id].file)]));
+  return { configRoot: root, files: files as Record<TNeonLogServiceId, string>, roots: [root] };
+}
+
+/**
+ * The files the gateway reads, whatever directory it was started in: runtime
+ * logs under the config root (`NEONIKA_CONFIG_ROOT`, else `~/.neonika`), node
+ * runner logs where this install's LaunchAgent writes them, else under the
+ * gateway's project root. `mission-control-serve` from a checkout and
+ * `runtime-service-run` (cwd = config root) read the same files.
+ */
+export async function resolveNeonLogLocations(
+  projectRoot: string,
+  options: {
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly homeDir?: string;
+    readonly cliPath?: string;
+  } = {}
+): Promise<INeonLogLocations> {
+  const configRoot = resolveNeonSetupPaths(undefined, options.env ?? process.env).configRoot;
+  const runner = await readNeonNodeRunnerInstalledService({
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    ...(options.cliPath ? { cliPath: options.cliPath } : {})
+  });
+  const underConfig = neonLogLocationsUnder(configRoot).files;
+  const underProject = neonLogLocationsUnder(projectRoot).files;
+  return {
+    configRoot,
+    files: {
+      runtime: underConfig.runtime,
+      "runtime-stderr": underConfig["runtime-stderr"],
+      "node-runner": runner?.logPath ?? underProject["node-runner"],
+      "node-runner-stderr": runner?.errorLogPath ?? underProject["node-runner-stderr"]
+    },
+    roots: [...new Set([resolve(configRoot), resolve(projectRoot)])]
+  };
+}
+
 export function createDefaultNeonLogTailRuntime(configRoot: string): INeonLogTailRuntime {
   return {
     readServiceStates: () => readNeonLogServiceStates(configRoot),
@@ -160,16 +212,18 @@ export function createDefaultNeonLogTailRuntime(configRoot: string): INeonLogTai
 }
 
 export async function createNeonLogCatalogSnapshot(
-  configRoot: string,
-  runtime: INeonLogTailRuntime = createDefaultNeonLogTailRuntime(configRoot)
+  where: INeonLogLocations | string,
+  runtime?: INeonLogTailRuntime
 ): Promise<INeonLogCatalogSnapshot> {
-  const now = runtime.now();
-  const states = await runtime.readServiceStates();
+  const locations = typeof where === "string" ? neonLogLocationsUnder(where) : where;
+  const effectiveRuntime = runtime ?? createDefaultNeonLogTailRuntime(locations.configRoot);
+  const now = effectiveRuntime.now();
+  const states = await effectiveRuntime.readServiceStates();
   const services = await Promise.all(
     logServiceIds.map(async (id): Promise<INeonLogCatalogEntry> => {
       const definition: INeonLogSourceDefinition = NEON_LOG_SOURCES[id];
       const serviceState = states.stateOf(definition.service);
-      const lastWrittenAt = await readModifiedAt(configRoot, definition.file);
+      const lastWrittenAt = await readModifiedAt(locations.files[id]);
       const runsHere = serviceState === "running" || serviceState === "idle" || serviceState === "unknown";
 
       return {
@@ -193,16 +247,16 @@ export async function createNeonLogCatalogSnapshot(
 }
 
 export async function readNeonLogTail(
-  configRoot: string,
+  where: INeonLogLocations | string,
   request: { readonly service: TNeonLogServiceId; readonly lines: number },
-  runtime: INeonLogTailRuntime = createDefaultNeonLogTailRuntime(configRoot)
+  runtime?: INeonLogTailRuntime
 ): Promise<INeonLogTailSnapshot> {
-  const now = runtime.now();
+  const locations = typeof where === "string" ? neonLogLocationsUnder(where) : where;
+  const now = (runtime ?? createDefaultNeonLogTailRuntime(locations.configRoot)).now();
   const requestedLines = Math.min(Math.max(1, Math.floor(request.lines)), NEON_LOG_TAIL_MAX_LINES);
   const base = { generatedAt: now.toISOString(), service: summarizeSource(request.service), requestedLines };
-  const definition: INeonLogSourceDefinition = NEON_LOG_SOURCES[request.service];
 
-  const tail = await readFileTailLines(join(configRoot, definition.file), {
+  const tail = await readFileTailLines(locations.files[request.service], {
     maxLines: requestedLines,
     maxBytes: logTailMaxBytes
   });
@@ -217,7 +271,7 @@ export async function readNeonLogTail(
     };
   }
 
-  const sanitize = createLogLineSanitizer(configRoot);
+  const sanitize = createLogLineSanitizer(locations.roots);
   return {
     ...base,
     state: "ready",
@@ -233,13 +287,12 @@ function isStale(lastWrittenAt: string | undefined, now: Date): boolean {
   return !Number.isFinite(written) || now.getTime() - written > NEON_LOG_STALE_AFTER_MS;
 }
 
-// Stack frames name files under the config root. The root becomes `<project>`
-// so frames stay useful without showing the install layout; everything else
-// goes through the operator redaction.
-function createLogLineSanitizer(configRoot: string): (raw: string) => string {
-  const root = resolve(configRoot);
-  const replaceRoot = root.length > 1 ? (raw: string): string => raw.split(root).join("<project>") : (raw: string): string => raw;
-  return (raw) => redactNeonOperatorText(replaceRoot(raw), logLineMaxChars);
+// Stack frames name files under the install's roots. Each root becomes
+// `<project>` so frames stay useful without showing the install layout;
+// everything else goes through the operator redaction.
+function createLogLineSanitizer(roots: readonly string[]): (raw: string) => string {
+  const resolved = roots.map((root) => resolve(root)).filter((root) => root.length > 1);
+  return (raw) => redactNeonOperatorText(resolved.reduce((text, root) => text.split(root).join("<project>"), raw), logLineMaxChars);
 }
 
 function summarizeSource(id: TNeonLogServiceId): INeonLogSourceSummary {
@@ -247,10 +300,10 @@ function summarizeSource(id: TNeonLogServiceId): INeonLogSourceSummary {
   return { id, label: definition.label, stream: definition.stream };
 }
 
-async function readModifiedAt(configRoot: string, file: string): Promise<string | undefined> {
+async function readModifiedAt(file: string): Promise<string | undefined> {
   try {
     // lstat: a symlink in place of a log file is not offered, as in the tail read.
-    const stats = await lstat(join(configRoot, file));
+    const stats = await lstat(file);
     return stats.isFile() ? stats.mtime.toISOString() : undefined;
   } catch {
     // Missing or unreadable: the source is simply not offered.
