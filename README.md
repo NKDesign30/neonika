@@ -397,6 +397,22 @@ Live scheduled Discord delivery is available inside `discord-shadow-tap`, where
 the real Discord transport is already owned; standalone daemon commands never
 construct a channel transport and therefore remain suppressed.
 
+Operator jobs come from `cron-add` (store writes need
+`NEON_CRON_STORE_ENABLED=ready`). Each job belongs to the owner identity linked
+by `neonika onboard`, and says when and what it runs:
+
+```bash
+node dist/src/cli.js cron-add brief "30 7 * * 1-5" Morning brief \
+  --tz Europe/Berlin --prompt "List the three oldest open tasks." \
+  --agent rex --active-hours 07:00-19:00 --quiet
+node dist/src/cli.js cron-add review at:2027-03-28T09:00 Quarter review
+```
+
+A cron expression runs on the wall clock of its zone, also across a DST change;
+`at:` runs once and is then done. Without `--tz` the zone is
+`NEON_CRON_TIME_ZONE`, else UTC. Jobs stored before zones existed keep their
+UTC schedule. `cron-next-run "<expr>" --tz <zone>` previews the next runs.
+
 ## Development
 
 ```bash
