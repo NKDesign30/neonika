@@ -2,12 +2,12 @@
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
 import { lstat, readdir } from "node:fs/promises";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 
 import { readNeonDeliveryApprovalRecords, readNeonDeliveryQueueCandidates } from "../gateway/deliveryQueue.js";
 import {
   readNeonDiscordPlanApprovalSession,
-  resolveNeonDiscordPlanApprovalSessionPath,
+  resolveNeonDiscordPlanApprovalSessionDir,
   type INeonDiscordPlanApprovalSession
 } from "../gateway/discordPlanApproval.js";
 import { readNeonNodeActionApprovalRecords, readNeonNodeActionRequestRecords } from "../nodes/neonNodeActionRequests.js";
@@ -71,13 +71,12 @@ export interface INeonApprovalInboxSnapshot {
 
 export interface ICreateNeonApprovalInboxOptions {
   readonly now?: () => Date;
-  /** Newest items kept per source. */
-  readonly maxItemsPerSource?: number;
   /** Session files read from the plan store, newest write first. */
   readonly maxSessionFiles?: number;
 }
 
-const defaultMaxItemsPerSource = 200;
+/** Newest items kept per source. */
+const maxItemsPerSource = 200;
 const defaultMaxSessionFiles = 1000;
 const previewLimit = 160;
 const sourceOrder: readonly TNeonApprovalSource[] = ["delivery", "runner-service", "node-action", "plan"];
@@ -87,7 +86,7 @@ export async function createNeonApprovalInboxSnapshot(
   options: ICreateNeonApprovalInboxOptions = {}
 ): Promise<INeonApprovalInboxSnapshot> {
   const now = (options.now ?? (() => new Date()))();
-  const maxItems = options.maxItemsPerSource ?? defaultMaxItemsPerSource;
+  const maxItems = maxItemsPerSource;
   const maxFiles = options.maxSessionFiles ?? defaultMaxSessionFiles;
   const readers: Record<TNeonApprovalSource, () => Promise<readonly INeonApprovalInboxItem[]>> = {
     delivery: () => readDeliveryItems(projectRoot, maxItems),
@@ -201,7 +200,7 @@ async function readNodeActionItems(projectRoot: string): Promise<readonly INeonA
 }
 
 async function readPlanItems(projectRoot: string, now: Date, maxFiles: number): Promise<readonly INeonApprovalInboxItem[]> {
-  const directory = dirname(resolveNeonDiscordPlanApprovalSessionPath(projectRoot, "probe-approval-id"));
+  const directory = resolveNeonDiscordPlanApprovalSessionDir(projectRoot);
   const sessions = await readSessionDirectory(directory, maxFiles, (id) => readNeonDiscordPlanApprovalSession(projectRoot, id));
 
   return sessions.map((session): INeonApprovalInboxItem => projectPlanSession(session, now));

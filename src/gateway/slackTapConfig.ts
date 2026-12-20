@@ -11,6 +11,7 @@
 
 import { defaultNeonAgentId } from "../agents/registry.js";
 import type { TNeonChannelMentionPolicy } from "../channels/channelInbound.js";
+import { readReadyCutoverEnv } from "../core/cutover.js";
 
 /** Where a reply lands: in the thread of the triggering message, or in the channel like Discord. */
 export type TNeonSlackReplyPlacement = "thread" | "channel";
@@ -81,11 +82,6 @@ function readChoice<TChoice extends string>(
   return match;
 }
 
-function isEnabled(value: string | undefined): boolean {
-  const normalized = value?.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "ready";
-}
-
 /**
  * Resolve the tap's configuration, throwing on anything required but missing.
  * A tap that came up without its allowlists would look healthy while either
@@ -103,7 +99,7 @@ export function resolveNeonSlackTapConfig(env: TEnv): INeonSlackTapConfig {
     mentionPolicy: readChoice(env, "NEON_SLACK_MENTION_POLICY", ["always", "workspace", "never"], "workspace"),
     harnessMode: readChoice(env, "NEON_SLACK_TAP_HARNESS", ["dry", "codex"], "dry"),
     tapRunMode: readChoice(env, "NEON_SLACK_TAP_RUN_MODE", ["read-only", "write"], "read-only"),
-    replyEnabled: isEnabled(env["NEON_SLACK_TAP_REPLY"]),
+    replyEnabled: readReadyCutoverEnv(env, "NEON_SLACK_TAP_REPLY"),
     replyPlacement: readChoice(env, "NEON_SLACK_REPLY_PLACEMENT", ["thread", "channel"], "thread")
   };
 }

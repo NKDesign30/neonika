@@ -32,11 +32,9 @@ const cacheTtlMs = 30_000;
 const unknownStates: INeonLogServiceStates = { manager: "unknown", stateOf: () => "unknown" };
 const cache = new Map<string, { readonly atMs: number; readonly value: Promise<INeonLogServiceStates> }>();
 
-export function readNeonLogServiceStates(
-  configRoot: string,
-  platform: NodeJS.Platform = process.platform,
-  nowMs: number = Date.now()
-): Promise<INeonLogServiceStates> {
+export function readNeonLogServiceStates(configRoot: string): Promise<INeonLogServiceStates> {
+  const platform = process.platform;
+  const nowMs = Date.now();
   const key = `${platform}\u0000${configRoot}`;
   const cached = cache.get(key);
   if (cached && nowMs - cached.atMs < cacheTtlMs) {

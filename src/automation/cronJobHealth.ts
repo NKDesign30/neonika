@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 
 import type { INeonChannelRouteRef } from "../channels/routeProjection.js";
 import type { INeonGatewayShadowRun } from "../gateway/types.js";
-import type { INeonCronRunOutcome } from "./cronRunExecutor.js";
+import { sanitizeCronRunIdPart, type INeonCronRunOutcome } from "./cronRunExecutor.js";
 import type { INeonCronStoreJob } from "./cronStore.js";
 import {
   deliverNeonScheduledNotice,
@@ -216,7 +216,7 @@ export async function notifyNeonCronJobAutoDisabled(options: {
   return await deliverNeonScheduledNotice({
     projectRoot: options.projectRoot,
     specification: {
-      runId: `cron-${sanitizeRunIdPart(job.id)}-auto-disabled-${sanitizeRunIdPart(new Date(entry.definitionAtMs).toISOString())}`,
+      runId: `cron-${sanitizeCronRunIdPart(job.id)}-auto-disabled-${sanitizeCronRunIdPart(new Date(entry.definitionAtMs).toISOString())}`,
       source: "cron",
       sourceId: job.id,
       agentId: job.agentId ?? options.agentId,
@@ -293,7 +293,3 @@ function readIsoTime(value: unknown): string | undefined {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : undefined;
 }
 
-function sanitizeRunIdPart(value: string): string {
-  const normalized = value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
-  return normalized.length > 0 ? normalized : "unknown";
-}

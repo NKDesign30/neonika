@@ -22,6 +22,7 @@ import { chunkNeonSlackReply, formatNeonSlackMrkdwn } from "../gateway/slackRepl
 import type { TNeonSlackReplyPlacement } from "../gateway/slackTapConfig.js";
 import type { INeonGatewayInboundMessage, INeonGatewayShadowRun } from "../gateway/types.js";
 import { redactText } from "../harness/redaction.js";
+import { truncateUtf16Safe } from "../text/utf16Safe.js";
 import { deriveCodexSessionKey } from "../harness/sessionKey.js";
 import type { ICodexHarness, IMemoryAttachment, THarnessRunMode } from "../harness/types.js";
 
@@ -259,7 +260,7 @@ async function deliverRun(
       return {
         outboundSent: true,
         target: sendTarget,
-        bodyPreview: "<slack-reply>",
+        bodyPreview: truncateUtf16Safe(redactText(chunks.join(" ")).replace(/\s+/gu, " ").trim(), 280),
         cutoverStage: outboundStage,
         messageId: firstMessageId,
         sentAt: new Date().toISOString()

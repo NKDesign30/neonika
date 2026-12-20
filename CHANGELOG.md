@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Mission Control logs view: a paused tail keeps its resume button after its
+  source stopped being live, instead of hiding it and leaving polling off.
 - Documented every `NEON_SLACK_*` key, the Slack read scope of each message
   event (private channels and group DMs were missing), the stall watchdog's
   `NEON_RUN_STALL_*` keys, and two known Slack limits: the Canary channel list

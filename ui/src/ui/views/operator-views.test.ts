@@ -322,6 +322,18 @@ describe("log tail view", () => {
     expect(content).not.toContain("Pausieren");
   });
 
+  it("keeps the resume button on a paused tail whose source stopped being live", () => {
+    const stopped: LogCatalog = {
+      ...catalog,
+      services: catalog.services.map((source) =>
+        source.id === "runtime" ? { ...source, serviceState: "not-loaded", live: false } : source,
+      ),
+    };
+    const host = mount(renderLogTail({ catalog: stopped, tail }, { ...liveView, paused: true, showStale: true }, handlers, "de", NOW));
+
+    expect(text(host)).toContain("Fortsetzen");
+  });
+
   it("labels an old source as stale with its age, never as live", () => {
     const old: LogTail = {
       ...tail,

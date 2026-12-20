@@ -273,15 +273,14 @@ describe("Neonika run stall watchdog", () => {
     assert.deepEqual(result.events.map((event) => event.kind), ["assistant-delta", "final"]);
   });
 
-  it("names open mail, CRM and Discord steps as unknown in the recovery prompt", async () => {
+  it("names open mail and Discord steps as unknown in the recovery prompt", async () => {
     const env = createEnv();
     const harness = new ScriptedHarness([
       hang(env.registry, [
-        { kind: "tool-start", toolName: "mcp-tool", detail: "crm-server/crm_update_deal" },
-        { kind: "tool-start", toolName: "mcp-tool", detail: "crm-server/crm_list_deals" },
-        // Completes the later start: matching by detail, not by order.
-        { kind: "tool-output", toolName: "mcp-tool", output: "item.completed mcpToolCall", detail: "crm-server/crm_list_deals" },
         { kind: "tool-start", toolName: "command", detail: "gmail draft create --thread reply" },
+        { kind: "tool-start", toolName: "command", detail: "sendmail operator@example.org" },
+        // Completes the later start: matching by detail, not by order.
+        { kind: "tool-output", toolName: "command", output: "item.completed commandExecution", detail: "sendmail operator@example.org" },
         { kind: "tool-start", toolName: "command", detail: "curl -X POST https://discord.com/api/v10/channels/1/messages" },
         { kind: "tool-start", toolName: "command", detail: "ls deliverables" }
       ]),
@@ -294,10 +293,9 @@ describe("Neonika run stall watchdog", () => {
 
     const prompt = harness.inputs[1]?.prompt ?? "";
     assert.ok(prompt.startsWith(NEON_RUN_STALL_RECOVERY_PROMPT));
-    assert.match(prompt, /- CRM \(crm-server\/crm_update_deal\): Ergebnis unbekannt, erst prüfen\./u);
     assert.match(prompt, /- Mail\/Entwurf \(gmail draft create --thread reply\): Ergebnis unbekannt, erst prüfen\./u);
     assert.match(prompt, /- Discord \(.+\): Ergebnis unbekannt, erst prüfen\./u);
-    assert.doesNotMatch(prompt, /crm_list_deals/u, "completed reads are not listed");
+    assert.doesNotMatch(prompt, /sendmail/u, "completed steps are not listed");
     assert.doesNotMatch(prompt, /ls deliverables/u, "local commands are not listed");
     assert.equal(buildNeonRunStallRecoveryPrompt([]), NEON_RUN_STALL_RECOVERY_PROMPT);
   });

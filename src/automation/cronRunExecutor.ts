@@ -283,7 +283,8 @@ function buildCronShadowRunEmissions(tick: INeonCronDaemonTickResult): readonly 
   return emissions;
 }
 
-function sanitizeCronRunIdPart(value: string): string {
+/** A job id or window key as a run-id part: lowercase, `[a-z0-9._-]` only. */
+export function sanitizeCronRunIdPart(value: string): string {
   const normalized = value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
   return normalized.length > 0 ? normalized : "unknown";
 }

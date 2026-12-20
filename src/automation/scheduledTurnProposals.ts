@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { redactText } from "../harness/redaction.js";
 import { truncateUtf16Safe } from "../text/utf16Safe.js";
-import { parseNeonCronSchedule } from "./cronSchedule.js";
+import { NEON_CRON_AT_PREFIX, parseNeonCronSchedule } from "./cronSchedule.js";
 import { resolveNeonCronDefaultTimeZone, resolveNeonCronMutation } from "./cronStore.js";
 import type { INeonHeartbeatActiveHours } from "./heartbeatActiveHours.js";
 import {
@@ -185,7 +185,7 @@ export function buildNeonScheduledTurnProposal(
     id,
     mutation: "add",
     atMs: options.nowMs,
-    schedule: input.schedule.kind === "cron" ? input.schedule.expr : `at:${input.schedule.at.trim()}`,
+    schedule: input.schedule.kind === "cron" ? input.schedule.expr : `${NEON_CRON_AT_PREFIX}${input.schedule.at.trim()}`,
     label,
     timeZone,
     prompt,
@@ -228,8 +228,8 @@ export function revalidateNeonScheduledTurnProposal(
   try {
     rebuilt = buildNeonScheduledTurnProposal(
       {
-        schedule: proposal.schedule.startsWith("at:")
-          ? { kind: "at", at: proposal.schedule.slice("at:".length) }
+        schedule: proposal.schedule.startsWith(NEON_CRON_AT_PREFIX)
+          ? { kind: "at", at: proposal.schedule.slice(NEON_CRON_AT_PREFIX.length) }
           : { kind: "cron", expr: proposal.schedule },
         prompt: proposal.prompt,
         label: proposal.label,

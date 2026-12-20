@@ -65,13 +65,9 @@ export interface INeonRunStallWatchdogConfig {
 
 export type TNeonRunStallDecision = "observe" | "warn" | "abort";
 
-export type TNeonRunStallStage =
-  | "warning"
-  | "resumed"
-  | "abort"
-  | "recovery-start"
-  | "recovery-warning"
-  | "recovery-abort";
+const stallStages = ["warning", "resumed", "abort", "recovery-start", "recovery-warning", "recovery-abort"] as const;
+
+export type TNeonRunStallStage = (typeof stallStages)[number];
 
 export interface INeonRunStallMarker {
   readonly stage: TNeonRunStallStage;
@@ -181,8 +177,7 @@ export function createNeonRunStallMarkerEvent(marker: INeonRunStallMarker): TCod
   };
 }
 
-const MARKER_PATTERN =
-  /^(warning|resumed|abort|recovery-start|recovery-warning|recovery-abort) idleMs=(\d+)$/u;
+const MARKER_PATTERN = new RegExp(`^(${stallStages.join("|")}) idleMs=(\\d+)$`, "u");
 
 export function readNeonRunStallMarker(event: TCodexHarnessEvent): INeonRunStallMarker | undefined {
   if (event.kind !== "tool-output" || event.toolName !== NEON_RUN_STALL_WATCHDOG_TOOL_NAME) {
@@ -198,7 +193,7 @@ export function readNeonRunStallMarker(event: TCodexHarnessEvent): INeonRunStall
 }
 
 /**
- * Names an external-effect step (mail/draft, CRM write, Discord post) from its
+ * Names an external-effect step (mail/draft, Discord post) from its
  * leak-safe tool label. Codex details are pre-redacted command lines or
  * `server/tool`; Claude passes MCP tool names verbatim.
  */
@@ -532,10 +527,6 @@ function createOpenToolTracker(): {
 }
 
 function resolveExternalActionLabel(text: string): string | undefined {
-  const crmTools = text.match(/crm_[a-z_]+/giu) ?? [];
-  if (crmTools.some((tool) => !/^crm_(get|list|search|pipeline)/iu.test(tool))) {
-    return "CRM";
-  }
   if (/gmail[\s/_.:-]*(send|draft|reply|forward)|\b(send|create)[_-]?(mail|email|draft)\b|sendmail|\bsmtp\b/iu.test(text)) {
     return "Mail/Entwurf";
   }
@@ -651,10 +642,5 @@ function readPositiveMs(raw: string | undefined, fallback: number): number {
 }
 
 function isStallStage(value: string | undefined): value is TNeonRunStallStage {
-  return value === "warning" ||
-    value === "resumed" ||
-    value === "abort" ||
-    value === "recovery-start" ||
-    value === "recovery-warning" ||
-    value === "recovery-abort";
+  return (stallStages as readonly (string | undefined)[]).includes(value);
 }

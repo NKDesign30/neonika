@@ -16,6 +16,7 @@ import { redactText } from "../harness/redaction.js";
 import { truncateUtf16Safe } from "../text/utf16Safe.js";
 import {
   computeNeonNextRunAtMs,
+  NEON_CRON_AT_PREFIX,
   isNeonValidTimeZone,
   parseNeonCronSchedule,
   resolveNeonZonedWallClockMs,
@@ -59,7 +60,6 @@ const promptMaxLength = 4000;
 const promptPreviewLength = 160;
 const ownerIdPattern = /^[A-Za-z0-9._-]{1,80}$/u;
 const wallClockAtPattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::00)?$/u;
-const atPrefix = "at:";
 
 export type TNeonCronJobMutation = "add" | "update" | "remove" | "enable" | "disable";
 
@@ -525,8 +525,8 @@ function resolveScheduleInput(
 ): TNeonCronInputResolution<string> {
   const trimmed = raw.trim().replace(/\s+/gu, " ");
   let schedule = trimmed;
-  if (trimmed.startsWith(atPrefix)) {
-    const at = trimmed.slice(atPrefix.length).trim();
+  if (trimmed.startsWith(NEON_CRON_AT_PREFIX)) {
+    const at = trimmed.slice(NEON_CRON_AT_PREFIX.length).trim();
     const timeZone = zone.timeZone ?? "UTC";
     const wall = wallClockAtPattern.exec(at);
     const atMs = wall
@@ -542,7 +542,7 @@ function resolveScheduleInput(
       return { ok: false, reason: `at:${at} does not exist in ${timeZone} (invalid date or clock change)` };
     }
     if (atMs !== undefined) {
-      schedule = `${atPrefix}${new Date(atMs).toISOString()}`;
+      schedule = `${NEON_CRON_AT_PREFIX}${new Date(atMs).toISOString()}`;
     }
   }
 
@@ -558,7 +558,7 @@ function resolveScheduleInput(
   if (parsed.kind === "at") {
     const minuteMs = Math.floor(parsed.atMs / 60_000) * 60_000;
     return minuteMs > nowMs
-      ? { ok: true, value: `${atPrefix}${new Date(minuteMs).toISOString()}` }
+      ? { ok: true, value: `${NEON_CRON_AT_PREFIX}${new Date(minuteMs).toISOString()}` }
       : { ok: false, reason: `${trimmed} lies in the past` };
   }
   if (parsed.kind === "cron" && (zone.timeZone !== undefined || zone.activeHours !== undefined) &&

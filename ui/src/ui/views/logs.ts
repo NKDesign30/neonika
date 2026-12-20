@@ -228,6 +228,9 @@ export function renderLogTail(
   const stale = staleLogSources(data.catalog);
   const tail = data.tail;
   const visible = tail ? filterLogLines(tail.lines, view.level, view.query) : [];
+  // A paused view keeps its resume button after its source stopped being
+  // live; without it polling would stay off with no way back.
+  const showPause = view.paused || (tail !== null && isLiveTail(tail, data.catalog.services.find((entry) => entry.id === view.service)));
   return html`
     <div class="page">
       <div class="page__head">
@@ -236,7 +239,7 @@ export function renderLogTail(
           <p class="page__sub">${renderStatus(data, view, visible, locale, nowMs)}</p>
         </div>
         <div class="page__actions">
-          ${tail && isLiveTail(tail, data.catalog.services.find((entry) => entry.id === view.service))
+          ${showPause
             ? html`<button class="btn btn--sm" aria-pressed=${view.paused ? "true" : "false"} @click=${handlers.onTogglePause}>
                 ${icon(view.paused ? "play" : "pause", 13)} ${view.paused ? t("logs.resume") : t("logs.pause")}
               </button>`

@@ -62,7 +62,8 @@ export interface INeonCronScheduleZone {
 }
 
 const INTERVAL_PATTERN = /^every-(\d+)(m|h|d)$/;
-const AT_PREFIX = "at:";
+/** Prefix of a one-shot schedule: `at:<ISO time>`. */
+export const NEON_CRON_AT_PREFIX = "at:";
 const ABSOLUTE_AT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/u;
 
 const INTERVAL_UNIT_MS: Record<"m" | "h" | "d", number> = {
@@ -79,8 +80,8 @@ export function parseNeonCronSchedule(schedule: string): TNeonCronSchedule {
   if (trimmed === "manual-only") {
     return { kind: "manual" };
   }
-  if (trimmed.startsWith(AT_PREFIX)) {
-    return parseNeonOneShotSchedule(trimmed.slice(AT_PREFIX.length).trim());
+  if (trimmed.startsWith(NEON_CRON_AT_PREFIX)) {
+    return parseNeonOneShotSchedule(trimmed.slice(NEON_CRON_AT_PREFIX.length).trim());
   }
 
   const intervalMatch = INTERVAL_PATTERN.exec(trimmed);
