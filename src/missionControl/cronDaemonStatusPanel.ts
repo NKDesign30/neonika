@@ -36,6 +36,11 @@ import {
   resolveNeonScheduledAgentExecutionGate,
   type INeonScheduledAgentExecutionGate
 } from "../automation/scheduledAgentExecution.js";
+import {
+  isNeonScheduledTurnProposalAwaitingOwner,
+  openNeonScheduledTurnProposalStore,
+  type INeonScheduledTurnProposal
+} from "../automation/scheduledTurnProposals.js";
 import { redactNeonOperatorText } from "./operatorText.js";
 
 /**
@@ -87,6 +92,18 @@ export interface INeonCronDaemonStatusJob {
   readonly lastFailure?: string;
 }
 
+/** An agent's schedule proposal still waiting for the owner's click; the prompt only as a preview. */
+export interface INeonCronDaemonStatusProposal {
+  readonly id: string;
+  readonly label: string;
+  readonly promptPreview: string;
+  /** Agent of the run that showed the card; absent before the card. */
+  readonly agentId?: string;
+  readonly schedule: string;
+  readonly timeZone: string;
+  readonly proposedAt: string;
+}
+
 export interface INeonCronDaemonStatusSnapshot {
   readonly generatedAt: string;
   readonly gate: INeonCronTimerGate;
@@ -95,6 +112,7 @@ export interface INeonCronDaemonStatusSnapshot {
   readonly cursorPresent: boolean;
   readonly cursor: INeonCronDaemonCursor;
   readonly jobs: readonly INeonCronDaemonStatusJob[];
+  readonly proposals: readonly INeonCronDaemonStatusProposal[];
   readonly daemon?: INeonCronDaemonLiveState;
   readonly daemonStale: boolean;
   readonly safety: {
@@ -141,6 +159,9 @@ export async function createNeonCronDaemonStatusSnapshot(
   const jobs: INeonCronDaemonStatusJob[] = automation.jobs
     .filter((job) => job.kind === "cron")
     .map((job) => projectCronStatusJob(job, storeJobsById.get(job.id), health, cursor.emitted[job.id]));
+  const proposals = openNeonScheduledTurnProposalStore(projectRoot).list()
+    .filter((proposal) => isNeonScheduledTurnProposalAwaitingOwner(proposal, now.getTime()))
+    .map(projectCronStatusProposal);
 
   return {
     generatedAt: now.toISOString(),
@@ -150,6 +171,7 @@ export async function createNeonCronDaemonStatusSnapshot(
     cursorPresent,
     cursor,
     jobs,
+    proposals,
     ...(daemon ? { daemon } : {}),
     daemonStale,
     safety: {
@@ -191,6 +213,18 @@ function projectCronStatusJob(
     ...(job.backoffUntil ? { backoffUntil: job.backoffUntil } : {}),
     ...(entry?.autoDisabledAt ? { pausedAt: entry.autoDisabledAt } : {}),
     ...(entry?.lastFailure ? { lastFailure: redactNeonOperatorText(entry.lastFailure, lastFailureLimit) } : {})
+  };
+}
+
+function projectCronStatusProposal(proposal: INeonScheduledTurnProposal): INeonCronDaemonStatusProposal {
+  return {
+    id: proposal.id,
+    label: redactNeonOperatorText(proposal.label, labelLimit),
+    promptPreview: redactNeonOperatorText(proposal.prompt.replace(/\s+/gu, " "), promptPreviewLimit),
+    ...(proposal.claim ? { agentId: proposal.claim.agentId } : {}),
+    schedule: proposal.schedule,
+    timeZone: proposal.timeZone,
+    proposedAt: proposal.createdAt
   };
 }
 

@@ -143,6 +143,14 @@ export function isNeonScheduledTurnProposalId(value: string): boolean {
   return proposalIdPattern.test(value);
 }
 
+/** Not yet activated or dismissed and its card (or, unshown, the proposal) has not expired. */
+export function isNeonScheduledTurnProposalAwaitingOwner(proposal: INeonScheduledTurnProposal, nowMs: number): boolean {
+  if (!proposal.claim) {
+    return Date.parse(proposal.expiresAt) > nowMs;
+  }
+  return proposal.claim.state === "presented" && Date.parse(proposal.claim.expiresAt) > nowMs;
+}
+
 export function resolveNeonScheduledTurnProposalPath(projectRoot: string): string {
   return join(resolve(projectRoot), "state", "cron", "schedule-proposals.jsonl");
 }

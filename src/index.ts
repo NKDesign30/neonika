@@ -387,6 +387,7 @@ export {
 export {
   assertNeonScheduledTurnProposalLimits,
   buildNeonScheduledTurnProposal,
+  isNeonScheduledTurnProposalAwaitingOwner,
   isNeonScheduledTurnProposalId,
   NeonScheduledTurnProposalInputError,
   neonScheduledTurnMaxActivePerOwner,
@@ -2637,6 +2638,7 @@ export {
   renderNeonMissionControlCronDaemonStatusPanel,
   type ICreateNeonCronDaemonStatusSnapshotOptions,
   type INeonCronDaemonStatusJob,
+  type INeonCronDaemonStatusProposal,
   type INeonCronDaemonStatusSnapshot
 } from "./missionControl/cronDaemonStatusPanel.js";
 export {

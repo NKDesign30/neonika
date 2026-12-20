@@ -473,7 +473,8 @@ request came from; from then on it runs like every other job. Verwerfen adds
 nothing. Proposed runs lie at least 30 minutes apart, an owner holds at most
 ten active jobs, and the card needs armed outbound, `NEON_CRON_STORE_ENABLED`
 and a channel on the Canary allowlist. Doctor's `scheduled-turns` row counts
-active, proposed, disabled and failing jobs. `scheduled-turn-cards-smoke` runs
+active, proposed, disabled and failing jobs; the Mission Control cron view lists
+the proposals still waiting for the owner. `scheduled-turn-cards-smoke` runs
 the whole path through the tap with a fake clock.
 
 ## Development

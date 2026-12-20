@@ -10,6 +10,7 @@ import { describe, it } from "node:test";
 import {
   createNeonCronDaemonStatusSnapshot,
   listenNeonGatewayHttpServer,
+  openNeonScheduledTurnProposalStore,
   renderNeonCronDaemonStatusReport,
   renderNeonMissionControlCronDaemonStatusPanel,
   resolveNeonCronDaemonCursorPath,
@@ -309,6 +310,51 @@ describe("Neonika Cron daemon status: scheduled-turn fields", () => {
         assert.doesNotMatch(body, /ada-lovelace/u);
         const served = JSON.parse(body) as INeonCronDaemonStatusSnapshot;
         assert.equal(findJob(served, "leaky").promptPreview, leaky.promptPreview);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("lists the schedule proposals still waiting for the owner, with a prompt preview only", async () => {
+    const projectRoot = await tempProjectRoot();
+    // The HTTP route reads the wall clock, so the proposals are dated from it.
+    const now = new Date();
+    try {
+      const empty = await createNeonCronDaemonStatusSnapshot(projectRoot, { env: {}, now: () => now });
+      assert.deepEqual(empty.proposals, []);
+
+      const store = openNeonScheduledTurnProposalStore(projectRoot);
+      const propose = (prompt: string, minutesAgo: number) => store.create(
+        { schedule: { kind: "cron", expr: "0 9 * * *" }, prompt, label: "Inbox" },
+        { nowMs: now.getTime() - minutesAgo * 60_000, defaultTimeZone: "UTC" }
+      );
+      const waiting = propose(`Lies die Mails von ${fakeMail}. ${"x".repeat(400)}`, 5);
+      propose("Abgelaufen", 31);
+      const dismissed = propose("Verworfen", 5);
+      store.save(dismissed, {
+        runId: "run-1", ownerUserId: "900000000000000011", accountId: "default", guildId: "900000000000000013",
+        channelId: "900000000000000014", agentId: "chaty", claimedAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 3_600_000).toISOString(), state: "discarded"
+      });
+
+      const snapshot = await createNeonCronDaemonStatusSnapshot(projectRoot, { env: {}, now: () => now });
+      assert.deepEqual(snapshot.proposals?.map((proposal) => proposal.id), [waiting.id]);
+      const [listed] = snapshot.proposals ?? [];
+      assert.equal(listed?.label, "Inbox");
+      assert.equal(listed?.schedule, "0 9 * * *");
+      assert.equal(listed?.timeZone, "UTC");
+      assert.equal(listed?.proposedAt, waiting.createdAt);
+      assert.match(listed?.promptPreview ?? "", /^Lies die Mails von \[REDACTED_EMAIL\]\./u);
+      assert.ok((listed?.promptPreview ?? "").length <= 140);
+
+      const handle = await listenNeonGatewayHttpServer({ projectRoot }, { host: "127.0.0.1", port: 0 });
+      try {
+        const body = await (await fetch(`${handle.url}/api/neon-cron`)).text();
+        assert.doesNotMatch(body, /"prompt":/u);
+        assert.equal((JSON.parse(body) as INeonCronDaemonStatusSnapshot).proposals?.[0]?.id, waiting.id);
       } finally {
         await handle.close();
       }

@@ -4,9 +4,10 @@
 
 - Let a Discord agent propose a schedule with `cron-propose`: the owner linked
   during onboarding gets one card with Aktivieren and Verwerfen, only their
-  click adds the cron job, and Doctor shows a `scheduled-turns` row (active,
-  proposed, disabled, failing). Scheduled runs that posted nothing no longer
-  count as chat context.
+  click adds the cron job, Doctor shows a `scheduled-turns` row (active,
+  proposed, disabled, failing) and `/api/neon-cron` lists the proposals still
+  waiting for the owner. Scheduled runs that posted nothing no longer count as
+  chat context.
 - Mission Control: the cron view shows each job's time zone, next run in the
   job's own wall clock, prompt preview, agent, active hours, quiet flag,
   failure count, backoff and pause; `/api/neon-cron` carries these fields,

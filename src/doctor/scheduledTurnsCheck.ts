@@ -9,6 +9,7 @@ import {
   type INeonCronStoreJob
 } from "../automation/cronStore.js";
 import {
+  isNeonScheduledTurnProposalAwaitingOwner,
   openNeonScheduledTurnProposalStore,
   type INeonScheduledTurnProposal
 } from "../automation/scheduledTurnProposals.js";
@@ -45,7 +46,7 @@ export async function buildNeonScheduledTurnsDoctorCheck(
   const autoPaused = jobs.filter((job) => selectNeonCronJobHealth(health, job)?.autoDisabledAt !== undefined);
   const active = jobs.filter((job) => job.enabled && !autoPaused.includes(job));
   const failing = jobs.filter((job) => (selectNeonCronJobHealth(health, job)?.consecutiveFailures ?? 0) > 0);
-  const proposed = proposals.filter((proposal) => isAwaitingOwner(proposal, options.nowMs));
+  const proposed = proposals.filter((proposal) => isNeonScheduledTurnProposalAwaitingOwner(proposal, options.nowMs));
   const ids = (items: readonly { readonly id: string }[]): string => items.map((item) => item.id).join(",") || "none";
 
   return {
@@ -61,11 +62,4 @@ export async function buildNeonScheduledTurnsDoctorCheck(
       storeDetail
     ]
   };
-}
-
-function isAwaitingOwner(proposal: INeonScheduledTurnProposal, nowMs: number): boolean {
-  if (!proposal.claim) {
-    return Date.parse(proposal.expiresAt) > nowMs;
-  }
-  return proposal.claim.state === "presented" && Date.parse(proposal.claim.expiresAt) > nowMs;
 }
