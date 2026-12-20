@@ -49,25 +49,25 @@ const vendorTokenRules: readonly IRedactionRule[] = [
   { pattern: /\bdckr_(?:pat|oat)_[A-Za-z0-9_-]{27,32}\b/g, replacement: "[REDACTED_SECRET]" },
   { pattern: /\bsbp_[a-f0-9]{40}\b/g, replacement: "[REDACTED_SECRET]" },
   { pattern: /\bhf_[A-Za-z0-9]{30,}\b/g, replacement: "[REDACTED_SECRET]" },
-  { pattern: /\btvly-[A-Za-z0-9]{10,}\b/g, replacement: "[REDACTED_SECRET]" },
+  { pattern: /\btvly-[A-Za-z0-9_-]{10,}/g, replacement: "[REDACTED_SECRET]" },
   { pattern: /\bpplx-[A-Za-z0-9_-]{10,}/g, replacement: "[REDACTED_SECRET]" },
   { pattern: /\bgsk_[A-Za-z0-9_-]{10,}/g, replacement: "[REDACTED_SECRET]" },
   { pattern: /\bxai-[A-Za-z0-9]{30,}\b/g, replacement: "[REDACTED_SECRET]" },
   { pattern: /\br8_[A-Za-z0-9]{30,}\b/g, replacement: "[REDACTED_SECRET]" },
   // Telegram bot tokens: numeric bot id, colon, `AA` secret. The `AA` anchor keeps
-  // Discord snowflakes followed by `:<session part>` out of reach.
-  { pattern: /\b\d{8,10}:AA[A-Za-z0-9_-]{30,}\b/g, replacement: "[REDACTED_SECRET]" }
+  // Discord snowflakes followed by `:<session part>` out of reach. In a Bot API
+  // URL (`/bot<id>:AA…`) there is no word boundary before the id.
+  { pattern: /(?:\b|(?<=bot))\d{8,10}:AA[A-Za-z0-9_-]{30,}\b/g, replacement: "[REDACTED_SECRET]" }
 ];
 
 const redactionRules: readonly TRedactionStep[] = [
-  {
-    // PEM private keys, whole block. First, so no later rule echoes a fragment.
-    // The body is bounded (real keys stay far below 16 KiB) so a BEGIN without END
-    // cannot make every header rescan the rest of a large input.
-    pattern: /-----BEGIN ([A-Z0-9 ]{0,40})PRIVATE KEY-----[\s\S]{0,16384}?-----END \1PRIVATE KEY-----/g,
-    replacement: "[REDACTED_PRIVATE_KEY]"
-  },
-  ...vendorTokenRules,
+  // PEM and PGP private keys, also cut off before their END line: see
+  // redactPrivateKeyBlocks. First, so no later rule echoes a fragment.
+  redactPrivateKeyBlocks,
+  // Digest, AWS4-HMAC-SHA256 and OAuth parameter lists: see
+  // redactAuthorizationParameterLists. Before KEY=VALUE, which would take
+  // `Credential=…,` with its comma and end the list early.
+  redactAuthorizationParameterLists,
   {
     // KEY=VALUE / KEY: VALUE for token/secret/key/password-shaped keys. The `:`
     // alternation also catches `password: hunter2` and `API_KEY: foo`. The
@@ -75,17 +75,24 @@ const redactionRules: readonly TRedactionStep[] = [
     // as before. The key word is found by a lazy lookahead and the run is then
     // consumed once, instead of `[A-Z0-9_]*KEYWORD[A-Z0-9_]*`, which backtracks
     // quadratically on long key-word runs. Keys of any length still match.
+    // Before the vendor rules: a key name that itself looks like a vendor token
+    // would otherwise be masked first and hide its value from this rule.
     pattern: /\b(?=[A-Z0-9_]*?(?:TOKEN|SECRET|API_KEY|APIKEY|PASSWORD|PASSWD|CREDENTIAL))([A-Z0-9_]+\s*[:=]\s*)[^\s"'`]+/gi,
     replacement: "$1[REDACTED]"
   },
+  ...vendorTokenRules,
   {
     // URL-embedded credentials: proto://user:pass@host (postgres/https/redis/...).
     // Keeps the scheme + host, drops the userinfo. Runs before bare-token rules so
     // the password segment is gone before any sub-pattern can echo it. The
     // scheme is checked by a lookbehind from `://`, so only the run before each
     // `://` is read, once; a forward scheme run would be rescanned from every
-    // word start inside `a+a+a+…`.
-    pattern: /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi,
+    // word start inside `a+a+a+…`. The user may be empty (`redis://:pw@host`)
+    // and the userinfo ends at the last `@` before the path, so an `@` inside
+    // the password is covered. `?` and `#` stay allowed in the password:
+    // connection strings carry them unencoded, and failing closed beats a
+    // readable query.
+    pattern: /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]*:[^\s/]+@/gi,
     replacement: "[REDACTED]@"
   },
   {
@@ -127,10 +134,11 @@ const redactionRules: readonly TRedactionStep[] = [
     // backslash ends the value, so an escaped quote in a JSON string is never
     // split. Quoted keys and values (`"Authorization": "Basic …"`, Python and JS
     // dicts, escaped JSON) keep their quotes; a quoted key needs a quoted value,
-    // so JSON numbers, null, lists and objects stay untouched. Fixed anchor,
-    // literal schemes, disjoint classes: linear.
+    // so JSON numbers, null, lists and objects stay untouched. A credential on
+    // a folded continuation line (newline, then indentation) still belongs to
+    // the scheme. Fixed anchor, literal schemes, disjoint classes: linear.
     pattern:
-      /\b((?:Proxy-)?Authorization(?:\\?["']\s*[:=]\s*\\?["']|\s*[:=]\s*(?:\\?["'])?))(?:((?:Basic|Bearer|Digest|Token|Negotiate|NTLM|HOBA|Mutual|AWS4-HMAC-SHA256|ApiKey|DPoP|OAuth)[ \t]+)(?=[^\s"'`,;\\])[^\s"'`,;\\]+|[^\s"'`,;\\][^\r\n"'`,;\\]*)/gi,
+      /\b((?:Proxy-)?Authorization(?:\\?["']\s*[:=]\s*\\?["']|\s*[:=]\s*(?:\\?["'])?))(?:((?:Basic|Bearer|Digest|Token|Negotiate|NTLM|HOBA|Mutual|AWS4-HMAC-SHA256|ApiKey|DPoP|OAuth)(?:[ \t]+|[ \t]*\r?\n[ \t]+))(?=[^\s"'`,;\\])[^\s"'`,;\\]+|[^\s"'`,;\\][^\r\n"'`,;\\]*)/gi,
     replacement: "$1$2[REDACTED]"
   },
   {
@@ -227,6 +235,188 @@ function redactDottedTokens(value: string, shape: IDottedTokenShape): string {
   }
 
   return last === 0 ? value : output + value.slice(last);
+}
+
+// Private key blocks: `-----BEGIN … PRIVATE KEY-----` (PEM) and `-----BEGIN PGP
+// PRIVATE KEY BLOCK-----`. A block ends at the first END line behind it if that
+// line closes a private key within 16 KiB. Otherwise the key was cut off (tool
+// output is truncated before it is redacted): the rest of the header line goes,
+// then every following armour line (blank, `Name: value` header, base64 of at
+// least 16 characters, PGP checksum), and of a last line that starts with 16
+// base64 characters and then breaks off, the word it breaks off in. The minimum
+// keeps a one-word line of prose behind the key readable. The next END line is searched once and reused by every header before
+// it, so a run of headers without END stays linear.
+const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
+const PRIVATE_KEY_END = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/y;
+const PRIVATE_KEY_MAX_BODY = 16_384;
+const ARMOUR_HEADER_LINE = /^[A-Za-z][A-Za-z0-9-]*: /;
+const BASE64_LINE = /^(?:[A-Za-z0-9+/=]{16,}|=[A-Za-z0-9+/]{4})[ \t]*$/;
+const BASE64_PREFIX = /^[A-Za-z0-9+/=]{16,}/;
+
+function redactPrivateKeyBlocks(value: string): string {
+  const begin = new RegExp(PRIVATE_KEY_BEGIN.source, "g");
+  let output = "";
+  let last = 0;
+  let nextEnd = -2;
+  let match: RegExpExecArray | null;
+
+  while ((match = begin.exec(value)) !== null) {
+    const bodyStart = match.index + match[0].length;
+    if (nextEnd !== -1 && nextEnd < bodyStart) {
+      nextEnd = value.indexOf("-----END ", bodyStart);
+    }
+    let end = -1;
+    if (nextEnd !== -1 && nextEnd - bodyStart <= PRIVATE_KEY_MAX_BODY) {
+      PRIVATE_KEY_END.lastIndex = nextEnd;
+      const endLine = PRIVATE_KEY_END.exec(value);
+      end = endLine === null ? -1 : nextEnd + endLine[0].length;
+    }
+    if (end !== -1) {
+      // A word glued to the END line goes along, like one glued before BEGIN.
+      while (end < value.length && !isBlankOrLineBreak(value.charCodeAt(end))) {
+        end += 1;
+      }
+    }
+    if (end === -1) {
+      end = cutOffKeyEnd(value, bodyStart);
+    }
+    // A header glued to the word before it takes that word along: a token cut
+    // in half loses the prefix the later rules anchor on.
+    let start = match.index;
+    while (start > last && !isBlankOrLineBreak(value.charCodeAt(start - 1))) {
+      start -= 1;
+    }
+    output += `${value.slice(last, start)}[REDACTED_PRIVATE_KEY]`;
+    last = end;
+    begin.lastIndex = end;
+  }
+
+  return last === 0 ? value : output + value.slice(last);
+}
+
+function cutOffKeyEnd(value: string, bodyStart: number): number {
+  let index = lineEnd(value, bodyStart);
+  while (index < value.length) {
+    const next = value.startsWith("\r\n", index) ? index + 2 : index + 1;
+    const end = lineEnd(value, next);
+    const line = value.slice(next, end);
+    if (line.trim() === "" || BASE64_LINE.test(line) || ARMOUR_HEADER_LINE.test(line)) {
+      index = end;
+      continue;
+    }
+    const prefix = BASE64_PREFIX.exec(line);
+    if (prefix === null) {
+      return index;
+    }
+    let stop = next + prefix[0].length;
+    while (stop < end && !isBlankOrLineBreak(value.charCodeAt(stop))) {
+      stop += 1;
+    }
+    return stop;
+  }
+  return index;
+}
+
+function lineEnd(value: string, from: number): number {
+  let index = from;
+  while (index < value.length && value[index] !== "\n" && value[index] !== "\r") {
+    index += 1;
+  }
+  return index;
+}
+
+function isBlankOrLineBreak(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
+// Authorization schemes whose credential is a parameter list: Digest
+// (`username="…", response="…"`), AWS4-HMAC-SHA256 (`Credential=…, Signature=…`)
+// and OAuth 1.0 (`oauth_token="…", oauth_signature="…"`). The whole list goes,
+// and quotes around it stay, so a header inside a JSON string keeps it
+// parseable. Each parameter value is quoted (`"…"`, or `\"…\"` inside an
+// escaped string) or a bare run; a quote left open runs to the line end. The
+// scan resumes behind the list: linear.
+const AUTHORIZATION_PARAMETER_LIST =
+  /\b(?:Proxy-)?Authorization(?:\\?["']\s*[:=]\s*\\?["']|\s*[:=]\s*(?:\\?["'])?)(?:Digest|AWS4-HMAC-SHA256|OAuth)[ \t]+/gi;
+
+function redactAuthorizationParameterLists(value: string): string {
+  const header = new RegExp(AUTHORIZATION_PARAMETER_LIST.source, "gi");
+  let output = "";
+  let last = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = header.exec(value)) !== null) {
+    const listStart = match.index + match[0].length;
+    const listEnd = parameterListEnd(value, listStart);
+    if (listEnd === -1) {
+      continue;
+    }
+    output += `${value.slice(last, listStart)}[REDACTED]`;
+    last = listEnd;
+    header.lastIndex = listEnd;
+  }
+
+  return last === 0 ? value : output + value.slice(last);
+}
+
+// End of `name=value(, name=value)*` from `from`, or -1 when no parameter starts there.
+function parameterListEnd(value: string, from: number): number {
+  let index = from;
+  let end = -1;
+
+  for (;;) {
+    const nameStart = index;
+    while (index < value.length && isBase64UrlChar(value.charCodeAt(index))) {
+      index += 1;
+    }
+    if (index === nameStart) {
+      return end;
+    }
+    index = skipBlanks(value, index);
+    if (value[index] !== "=") {
+      return end;
+    }
+    const valueEnd = parameterValueEnd(value, skipBlanks(value, index + 1));
+    if (valueEnd === -1) {
+      return end;
+    }
+    end = valueEnd;
+    index = skipBlanks(value, valueEnd);
+    if (value[index] !== ",") {
+      return end;
+    }
+    index = skipBlanks(value, index + 1);
+  }
+}
+
+function parameterValueEnd(value: string, from: number): number {
+  const escapedQuote = value.startsWith('\\"', from);
+  if (escapedQuote || value[from] === '"') {
+    let index = from + (escapedQuote ? 2 : 1);
+    while (index < value.length && value[index] !== "\n" && value[index] !== "\r") {
+      if (escapedQuote ? value.startsWith('\\"', index) : value[index] === '"') {
+        return index + (escapedQuote ? 2 : 1);
+      }
+      index += 1;
+    }
+    return index;
+  }
+
+  let index = from;
+  while (index < value.length && !PARAMETER_VALUE_STOPS.has(value[index] ?? "")) {
+    index += 1;
+  }
+  return index === from ? -1 : index;
+}
+
+const PARAMETER_VALUE_STOPS = new Set([",", '"', "'", "\\", " ", "\t", "\n", "\r"]);
+
+function skipBlanks(value: string, from: number): number {
+  let index = from;
+  while (value[index] === " " || value[index] === "\t") {
+    index += 1;
+  }
+  return index;
 }
 
 function base64UrlRunEnd(value: string, from: number): number {
