@@ -403,8 +403,16 @@ export function createNeonScheduledTurnCardRuntime(
     }
     // Activate what the card showed or nothing: the proposal file is append-only
     // and the newest revision of an id wins, so it is checked against the pin.
-    const shown = revalidateNeonScheduledTurnProposal(proposal, now().getTime());
-    if (!shown || pin === undefined || pinNeonScheduledTurnCard(shown, claim) !== pin) {
+    const nowMs = now().getTime();
+    const shown = revalidateNeonScheduledTurnProposal(proposal, nowMs);
+    if (!shown) {
+      const noUpcomingRun = computeNeonNextRunAtMs(proposal.schedule, nowMs, {
+        timeZone: proposal.timeZone,
+        ...(proposal.activeHours ? { activeHours: proposal.activeHours } : {})
+      }) === undefined;
+      return { message: `Nicht aktiviert. ${notes[noUpcomingRun ? "no-upcoming-run" : "invalid-proposal"]}` };
+    }
+    if (pin === undefined || pinNeonScheduledTurnCard(shown, claim) !== pin) {
       return { message: "Nicht aktiviert: Der Terminvorschlag wurde nach dem Anzeigen geändert. Bitte noch einmal anfragen." };
     }
     return { message: await activate(shown, claim) };

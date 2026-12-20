@@ -221,6 +221,25 @@ describe("Scheduled turn cards: the owner decides", () => {
     }
   });
 
+  it("says a one-shot's time passed when the owner clicks after it", async () => {
+    const fixture = await createFixture();
+    try {
+      const { output } = runNeonCronProposeCommand(
+        ["--at", "2027-03-29T08:00", "--text", "Anruf", "--prompt", "Erinnere an den Anruf.", "--tz", "Europe/Berlin"],
+        { projectRoot: fixture.root, env: {}, nowMs: fixture.clock.nowMs }
+      );
+      const proposalId = /Proposal (sp[0-9a-f]{10})/u.exec(output)?.[1] ?? "";
+      await deliverReply(fixture, `Trage ich ein.\n<NEON_SCHEDULE_PROPOSAL id="${proposalId}" />`);
+      fixture.clock.nowMs = Date.parse("2027-03-29T06:30:00.000Z");
+
+      const clicked = await click(fixture, buttonsOf(fixture.cardPosts[0])[0]?.customId ?? "", ownerUserId);
+      assert.equal(clicked.message, "Nicht aktiviert. Der Zeitpunkt ist schon vorbei.");
+      assert.deepEqual(await jobs(fixture.root), []);
+    } finally {
+      await rm(fixture.root, { force: true, recursive: true });
+    }
+  });
+
   it("re-checks a stored proposal before its card shows it: redacted prompt, recomputed sentence, schedule limits", async () => {
     const fixture = await createFixture();
     try {
