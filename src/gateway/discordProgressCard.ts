@@ -295,15 +295,16 @@ function createProgressCardHandle(input: {
     }
   };
 
-  // Refreshes the minute counter while a tool runs silently. A pending
-  // throttled edit already carries the current minute.
+  // Refreshes the minute counter while a tool runs silently or the run has
+  // not reached its first step. A pending throttled edit already carries the
+  // current minute, and an unchanged body is not edited.
   // Capped so a handle whose run never reaches finish() cannot edit forever.
   const elapsedTicker = setInterval(() => {
     if (finished || input.now().getTime() - startedAtMs > ELAPSED_REFRESH_LIMIT_MS) {
       clearInterval(elapsedTicker);
       return;
     }
-    if (!timer && stepCount > 0) {
+    if (!timer) {
       flushDesired();
     }
   }, ELAPSED_REFRESH_MS);
@@ -377,13 +378,14 @@ export function renderNeonDiscordProgressCard(
   }
 
   const notices = steps?.notices?.length ? `\n${steps.notices.join("\n")}` : "";
+  // A run that thinks for minutes before its first step still shows its clock.
+  const elapsedMinutes = Math.floor((steps?.elapsedMs ?? 0) / 60_000);
+  const elapsed = elapsedMinutes >= 1 ? ` · seit ${elapsedMinutes} Min` : "";
   if (state === "queued" || !steps || steps.count === 0 || steps.lines.length === 0) {
-    return `⏳ Auftrag angenommen\nStatus: Wird vorbereitet …${notices}\n\nDu kannst diesen Lauf hier stoppen.`;
+    return `⏳ Auftrag angenommen\nStatus: Wird vorbereitet …${elapsed}${notices}\n\nDu kannst diesen Lauf hier stoppen.`;
   }
 
   const label = steps.label ?? "Working";
-  const elapsedMinutes = Math.floor((steps.elapsedMs ?? 0) / 60_000);
-  const elapsed = elapsedMinutes >= 1 ? ` · seit ${elapsedMinutes} Min` : "";
   const suffix = state === "finalizing" ? " · ✍️ Antwort entsteht" : "";
   const header = `**${label} …** · Schritt ${steps.count}${elapsed}${suffix}`;
   const lines = steps.lines.slice(-MAX_PROGRESS_STEP_LINES).map(compactProgressLine).join("\n");

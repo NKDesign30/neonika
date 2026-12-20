@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- The Discord progress card shows the elapsed minutes before the first step
+  too, so a run that thinks for minutes no longer sits at "Wird vorbereitet …"
+  without a clock.
 - A scheduled run whose target is a Slack channel is now recorded as a Slack
   run instead of a CLI run.
 - Schedule cards now activate exactly the proposal they showed: the buttons

@@ -2,10 +2,18 @@
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import {
   buildNeonRunStallRecoveryPrompt,
+  createNeonActivitySnapshot,
+  createNeonChatSnapshot,
+  createNeonReplaySnapshot,
+  createNeonRunStallMarkerEvent,
+  writeNeonGatewayRunLatest,
   createNeonInFlightRunRegistry,
   decideNeonRunStall,
   evaluateNeonRunStallWatchdogSmoke,
@@ -25,6 +33,7 @@ import {
   type INeonRunStallTurn,
   type INeonRunStallWatchdogConfig,
   type TAgentHarnessTurnState,
+  type INeonGatewayShadowRun,
   type TCodexHarnessEvent,
   type TNeonRunStallStage
 } from "../src/index.js";
@@ -709,3 +718,57 @@ async function drain(): Promise<void> {
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
+
+describe("Watchdog markers in Mission Control", () => {
+  it("keep out of the activity, chat and replay views", async () => {
+    const root = await mkdtemp(join(tmpdir(), "neonika-stall-views-"));
+    try {
+      const at = new Date().toISOString();
+      const run: INeonGatewayShadowRun = {
+        runId: "run-stall-views",
+        mode: "shadow",
+        status: "completed",
+        request: {
+          channel: "discord",
+          accountId: "default",
+          guildId: "900000000000000001",
+          channelId: "900000000000000002",
+          messageId: "900000000000000003",
+          userId: "900000000000000004",
+          userDisplayName: "Operator",
+          agentId: "chaty",
+          workspaceRoot: root,
+          mode: "read-only",
+          contentPreview: "Baue das Release.",
+          receivedAt: at
+        },
+        harnessId: "codex-app-server",
+        harnessSessionKey: "discord:stall-views",
+        memoryState: "skipped",
+        events: [
+          createNeonRunStallMarkerEvent({ stage: "warning", idleMs: 2 * MIN }),
+          { kind: "tool-output", toolName: "command", output: "ok" },
+          { kind: "final", text: "Fertig." }
+        ],
+        finalText: "Fertig.",
+        delivery: { state: "suppressed", targetChannel: "discord", targetChannelId: "900000000000000002", reason: "shadow-mode", finalText: "" },
+        startedAt: at,
+        completedAt: at
+      };
+      await writeNeonGatewayRunLatest(root, run);
+
+      const views = [
+        await createNeonActivitySnapshot(root),
+        await createNeonChatSnapshot(root),
+        await createNeonReplaySnapshot(root, { runId: run.runId })
+      ];
+      for (const view of views) {
+        const serialized = JSON.stringify(view);
+        assert.ok(serialized.includes("command"), serialized.slice(0, 200));
+        assert.ok(!serialized.includes("stall-watchdog"), serialized.slice(0, 400));
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});

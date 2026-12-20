@@ -2,7 +2,7 @@
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 
 import {
   createNeonDiscordComponentActionRegistry,
@@ -243,6 +243,35 @@ describe("Neon Discord progress card", () => {
     const bodies = transport.edits.map((edit) => edit.body);
     assert.ok(bodies.some((body) => /· Schritt 1\n/u.test(body)), "first minute shows no clock");
     assert.ok(bodies.some((body) => /· Schritt 2 · seit 3 Min/u.test(body)));
+  });
+
+  it("shows the elapsed minutes before the first step too", async () => {
+    assert.match(
+      renderNeonDiscordProgressCard("working", { count: 0, lines: [], elapsedMs: 10 * 60_000 + 5_000 }),
+      /^⏳ Auftrag angenommen\nStatus: Wird vorbereitet … · seit 10 Min\n/u
+    );
+    assert.doesNotMatch(renderNeonDiscordProgressCard("queued", { count: 0, lines: [], elapsedMs: 30_000 }), /seit/u);
+
+    mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+    try {
+      let nowMs = Date.parse("2026-07-10T01:00:00.000Z");
+      const transport = new RecordingProgressTransport();
+      const runtime = createNeonDiscordProgressCardRuntime({
+        transport,
+        registry: createNeonDiscordComponentActionRegistry({ now: () => new Date(nowMs) }),
+        runControl: createRunControl(),
+        now: () => new Date(nowMs),
+        minUpdateMs: 1
+      });
+      const handle = await runtime.start(startInput());
+      nowMs += 4 * 60_000;
+      mock.timers.tick(60_000);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.match(transport.edits.at(-1)?.body ?? "", /Wird vorbereitet … · seit 4 Min/u);
+      await handle.finish("completed");
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   it("shows stall warnings and the restart on the same card without a new post", async () => {
