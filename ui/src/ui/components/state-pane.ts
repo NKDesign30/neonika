@@ -34,6 +34,8 @@ export function renderError(message: string, retry: () => void): TemplateResult 
   </div>`;
 }
 
+const POLL_REQUEST_TIMEOUT_MS = 120_000;
+
 // Base for data-backed views: loads on connect, exposes loading/error/data,
 // and renders the right state. Concrete views implement load() + renderData().
 export abstract class NeonView<T> extends LitElement {
@@ -43,6 +45,7 @@ export abstract class NeonView<T> extends LitElement {
 
   private controller?: AbortController;
   private pollTimer?: ReturnType<typeof setInterval>;
+  private pollDeadline = 0;
 
   constructor() {
     super();
@@ -70,7 +73,7 @@ export abstract class NeonView<T> extends LitElement {
     const interval = this.pollIntervalMs();
     if (interval && interval > 0) {
       this.pollTimer = setInterval(() => {
-        if (!this.loading) void this.reload();
+        if (!this.loading || performance.now() >= this.pollDeadline) void this.reload();
       }, interval);
     }
   }
@@ -85,6 +88,7 @@ export abstract class NeonView<T> extends LitElement {
     this.controller?.abort();
     const controller = new AbortController();
     this.controller = controller;
+    this.pollDeadline = performance.now() + POLL_REQUEST_TIMEOUT_MS;
     this.loading = true;
     this.error = null;
     try {
