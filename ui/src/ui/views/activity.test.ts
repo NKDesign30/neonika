@@ -19,6 +19,7 @@ const recaps = ["failed", "completed", "cancelled", "running"].map((status, i) =
 
 afterEach(() => {
   document.body.replaceChildren();
+  vi.useRealTimers();
   i18n.setLocale(originalLocale);
   vi.restoreAllMocks();
 });
@@ -32,6 +33,49 @@ async function show(snapshot: unknown): Promise<NeonActivity> {
 }
 
 describe("activity chat recaps", () => {
+  it("keeps a slow recap request through a poll, then resumes polling until disconnected", async () => {
+    vi.useFakeTimers();
+    const load = vi.spyOn(neonClient, "activity").mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ totals, entries: [], recaps }), 12_000)),
+    );
+    const view = new NeonActivity();
+    document.body.append(view);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    await view.updateComplete;
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(view.querySelector(".recap")).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(load).toHaveBeenCalledTimes(2);
+    const refresh = view.reload();
+    expect(load.mock.calls[1]?.[0]?.signal?.aborted).toBe(true);
+    view.remove();
+    expect(load.mock.calls[2]?.[0]?.signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await refresh;
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries a stalled request after two minutes and ignores its late response", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] });
+    const load = vi.spyOn(neonClient, "activity")
+      .mockResolvedValue({ totals, entries: [], recaps })
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ totals, entries: [], recaps: [] }), 125_000);
+      }));
+    const view = new NeonActivity();
+    document.body.append(view);
+
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(load).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_001);
+    await view.updateComplete;
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load.mock.calls[0]?.[0]?.signal?.aborted).toBe(true);
+    expect(view.querySelector(".recap")).not.toBeNull();
+  });
+
   it("shows outcomes and pending work, expands and opens the correct run", async () => {
     i18n.setLocale("de");
     const replay = vi.spyOn(neonClient, "replay").mockResolvedValue({ runs: [] });
