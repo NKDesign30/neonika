@@ -383,13 +383,16 @@ export function createNeonDiscordRecoveryRuntime(
           Date.parse(armed.expiresAt) <= now().getTime()) {
         throw new Error("Discord recovery session scope changed");
       }
-      invalidate(id);
-      return { message: "Fortsetzung abgebrochen." };
+      forget(id);
     }
     return await actions.run(id, async () => {
       const session = await readNeonDiscordRecoverySession(options.projectRoot, id);
       if (!session || !matchesRecoveryScope(session, context)) {
         throw new Error("Discord recovery session scope changed");
+      }
+      // The timer may have observed the revocation and already persisted it.
+      if (action === "close" && armed && session.status === "closed") {
+        return { message: "Fortsetzung abgebrochen." };
       }
       if ((session.status !== "pending" && !(session.status === "scheduled" && action === "close")) ||
           Date.parse(session.expiresAt) <= now().getTime() || !session.allowedActions.includes(action)) {

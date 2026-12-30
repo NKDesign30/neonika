@@ -238,6 +238,7 @@ describe("Discord recovery flow", () => {
       if (scenario === "cancel") {
         assert.equal((await registry.dispatch(interaction(cancel, "other", "thread-1"))).state, "rejected");
         assert.equal((await registry.dispatch(interaction(cancel, "operator", "thread-1"))).state, "completed");
+        assert.equal((await readNeonDiscordRecoverySession(projectRoot, started.recoveryId))?.status, "closed");
       }
       if (scenario === "input") runtime.noteInput?.(run.harnessSessionKey, run.request.userId);
       if (scenario === "shutdown") await runtime.shutdown?.();
