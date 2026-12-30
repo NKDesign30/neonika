@@ -69,7 +69,9 @@ export abstract class NeonView<T> extends LitElement {
     void this.reload();
     const interval = this.pollIntervalMs();
     if (interval && interval > 0) {
-      this.pollTimer = setInterval(() => void this.reload(), interval);
+      this.pollTimer = setInterval(() => {
+        if (!this.loading) void this.reload();
+      }, interval);
     }
   }
 
