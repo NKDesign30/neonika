@@ -1,5 +1,8 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -10,8 +13,12 @@ import {
   renderNeonActivityReport,
   renderNeonSessionsReport,
   writeNeonGatewayRun,
+  writeNeonTask,
+  resolveNeonTaskStatePaths,
   type INeonGatewayShadowRun
 } from "../src/index.js";
+
+const redactionFixture = ["OPENAI_API_KEY", "sk-test-secret" + "0".repeat(12)].join("=");
 
 describe("Neonika Sessions and Activity snapshots", () => {
   it("groups Gateway runs into durable Neon session rows", async () => {
@@ -66,6 +73,112 @@ describe("Neonika Sessions and Activity snapshots", () => {
       assert.match(report, /tokens: 22 \(16 in \/ 6 out\)/);
       assert.match(report, /goal: Ship Neonika Discord parity/);
       assert.match(report, /transcript: \/mission-control\/activity\?sessionKey=session-key-1/);
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("keeps the original topic and the confirmed quota notice across a continuation", async () => {
+    const projectRoot = await createTempProjectRoot();
+    try {
+      const failed = createSessionRun(projectRoot, "quota-source", "failed");
+      const notice = "Wieder verfügbar ab 12:55.";
+      await writeNeonGatewayRun(projectRoot, {
+        ...failed, finalText: notice,
+        events: [
+          { kind: "failed", message: "Upgrade now" },
+          { kind: "failed", code: "usage-limit-exceeded", message: notice }
+        ]
+      });
+      const paused = await createNeonActivitySnapshot(projectRoot);
+      assert.equal(paused.recaps[0]?.failure, notice);
+      const resumed = createSessionRun(projectRoot, "resumed", "completed");
+      await writeNeonGatewayRun(projectRoot, {
+        ...resumed, startedAt: "2026-05-31T21:03:00.000Z", completedAt: "2026-05-31T21:04:00.000Z",
+        request: { ...resumed.request, goal: "Internal recovery instructions", messageId: "recovery-quota:quota-source" }
+      });
+      const after = await createNeonActivitySnapshot(projectRoot);
+      assert.equal(after.recaps[0]?.runId, resumed.runId);
+      assert.equal(after.recaps[0]?.topic, failed.request.goal);
+      assert.equal(after.recaps[0]?.failure, undefined);
+      assert.equal(after.recaps[0]?.result, resumed.finalText);
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("recaps each real chat outside the event limit with its last result and open linked work", async () => {
+    const projectRoot = await createTempProjectRoot();
+    try {
+      const first = createSessionRun(projectRoot, "recap-1", "completed");
+      const failed = createSessionRun(projectRoot, "recap-2", "failed");
+      await writeNeonGatewayRun(projectRoot, failed);
+      await writeNeonGatewayRun(projectRoot, { ...first, finalText: "Build passed. " + redactionFixture });
+      await writeNeonGatewayRun(projectRoot, {
+        ...first, runId: "other-chat", request: { ...first.request, threadId: "other" }, finalText: "Different answer"
+      });
+      await writeNeonGatewayRun(projectRoot, createSessionRun(projectRoot, "cron-synthetic", "completed"));
+      const task = {
+        taskId: "pending", title: "Verify /Users/operator/secret/report", source: "run", status: "blocked",
+        channel: first.request.channel, channelId: first.request.channelId, ownerAgentId: first.request.agentId,
+        priority: "normal", labels: [], links: [], runIds: [first.runId, failed.runId],
+        createdAt: first.startedAt, updatedAt: first.completedAt
+      } as const;
+      await writeNeonTask(projectRoot, task);
+      await writeNeonTask(projectRoot, { ...task, taskId: "closed", title: "No longer open" });
+      await writeNeonTask(projectRoot, { ...task, taskId: "closed", status: "done", updatedAt: failed.completedAt });
+      await writeNeonTask(projectRoot, { ...task, taskId: "mismatch", channelId: "elsewhere" });
+      await writeNeonTask(projectRoot, { ...task, taskId: "ambiguous", runIds: [first.runId, "other-chat"] });
+
+      const snapshot = await createNeonActivitySnapshot(projectRoot, { maxEntries: 1 });
+      assert.equal(snapshot.entries.length, 1);
+      assert.equal(snapshot.recaps.length, 2);
+      const [current, other] = snapshot.recaps;
+      assert.ok(current && other);
+      assert.equal(current.runId, failed.runId);
+      assert.equal(current.runCount, 2);
+      assert.equal(current.status, "failed");
+      assert.equal(current.topic, failed.request.goal);
+      assert.equal(current.failure, "Command failed");
+      assert.match(current.result ?? "", /Build passed/);
+      assert.equal(current.openTaskCount, 1);
+      assert.deepEqual(current.openTasks, ["Verify [REDACTED_PATH]"]);
+      assert.equal(other.result, "Different answer");
+      assert.equal(other.openTaskCount, 0);
+      assert.notEqual(current.conversationId, other.conversationId);
+      assert.doesNotMatch(JSON.stringify(snapshot.recaps), /sk-test-secret|No longer open|secret\/report|synthetic/);
+      assert.match(renderNeonActivityReport(snapshot), /Build passed/);
+
+      // Only other-chat and a synthetic run are in the smaller window. The
+      // missing link to recap-1 must not make "ambiguous" look thread-local.
+      const small = await createNeonActivitySnapshot(projectRoot, { maxRuns: 2 });
+      assert.equal(small.recaps[0]?.runId, "other-chat");
+      assert.equal(small.recaps[0]?.openTaskCount, 0);
+      await appendFile(resolveNeonTaskStatePaths(projectRoot).tasksPath, "broken-record\n");
+      const uncertain = await createNeonActivitySnapshot(projectRoot);
+      assert.equal(uncertain.recaps[0]?.openTaskCount, null);
+      assert.deepEqual(uncertain.recaps[0]?.openTasks, []);
+    } finally {
+      await rm(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("keeps running and cancelled work separate from completed results", async () => {
+    const projectRoot = await createTempProjectRoot();
+    try {
+      for (const status of ["running", "cancelled"] as const) {
+        const run = createSessionRun(projectRoot, "recap-" + status, status);
+        await writeNeonGatewayRun(projectRoot, {
+          ...run, request: { ...run.request, accountId: status, goal: "A".repeat(900) }
+        });
+      }
+      const { recaps } = await createNeonActivitySnapshot(projectRoot);
+      assert.deepEqual(recaps.map((item) => item.status).sort(), ["cancelled", "running"]);
+      for (const recap of recaps) {
+        assert.ok(recap.topic.length < 200);
+        assert.equal(recap.result, undefined);
+        assert.equal(recap.failure, undefined);
+      }
     } finally {
       await rm(projectRoot, { force: true, recursive: true });
     }

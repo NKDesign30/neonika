@@ -268,6 +268,9 @@ async function runWatchedHarnessTurn(
     return createStalledFailure(input, NEON_RUN_STALL_INTERRUPT_FAILED_MESSAGE, firstEvents, first.result);
   }
 
+  if (input.requiredThreadId) {
+    return createStalledFailure(input, "Die einmalige Fortsetzung hing und wurde beendet.", firstEvents, first.result);
+  }
   const recoveryStart = createNeonRunStallMarkerEvent({ stage: "recovery-start", idleMs: first.abortIdleMs });
   input.onEvent?.(recoveryStart);
   logStage(options, input.runId, "recovery-start", "recovery", first.abortIdleMs, false);

@@ -1,12 +1,11 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { redactSnapshotText } from "../harness/redaction.js";
 
-// Neonika Transcript Indexer — extract stage. Streams one transcript jsonl line by
-// line (never a full read), isolates user/assistant turns, and folds them into a
-// deterministic digest. The ONLY text that survives is the redacted preview of
-// the last qualifying turn — the raw transcript source is never redacted at rest,
-// so redactSnapshotText here is the sole first boundary. No write, no LLM.
+// Stream the transcript once. Only redacted previews leave this module.
 
 const MIN_TEXT_CHARS = 10;
 const TRANSCRIPT_PREVIEW_LIMIT = 200;
@@ -18,7 +17,7 @@ const RAW_MESSAGE_CAP = 4_000;
  * One qualifying transcript turn. `messageIndex` is the ABSOLUTE 1-based
  * position across all qualifying turns of the session (not the position inside
  * the kept window), so a model echoing an index back stays resolvable even
- * when only the most recent turns are kept.
+ * when a middle portion is omitted.
  */
 export interface INeonTranscriptMessage {
   readonly messageIndex: number;
@@ -36,7 +35,8 @@ export interface INeonTranscriptExtract {
   /** Total jsonl lines read (cursor candidate for a later gated incremental slice). */
   readonly linesRead: number;
   /**
-   * Redacted per-turn texts (last 80 turns, 500 chars each) — only present
+   * First qualifying user turn and the newest turns (80 total, 500 chars each).
+   * Redacted and only present
    * when requested via `includeMessages`, so the default digest/HTTP paths
    * stay byte-identical and cheap.
    */
@@ -167,7 +167,9 @@ function foldLine(line: string, acc: IMutableExtract): void {
       rawText: text.slice(0, RAW_MESSAGE_CAP)
     });
     if (acc.rawMessages.length > MAX_KEPT_MESSAGES) {
-      acc.rawMessages.shift();
+      // Once the first user turn reaches the front, evict its oldest
+      // neighbour instead. Earlier assistant-only turns age out normally.
+      acc.rawMessages.splice(acc.rawMessages[0]?.role === "user" ? 1 : 0, 1);
     }
   }
 }

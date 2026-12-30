@@ -1,3 +1,7 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
+import { createActivityRecaps, type INeonActivityRecap } from "./activityRecaps.js";
 import { resolveGatewayStatePaths, readNeonGatewayRuns } from "./runStore.js";
 import { isHarnessEventHiddenFromChannelProgress, type TCodexHarnessEvent, type TNeonChannel } from "../harness/types.js";
 import type {
@@ -61,6 +65,7 @@ export interface INeonActivitySnapshot {
   readonly generatedAt: string;
   readonly totals: INeonActivityTotals;
   readonly source: ReturnType<typeof resolveGatewayStatePaths>;
+  readonly recaps: readonly INeonActivityRecap[];
   readonly entries: readonly INeonActivityEntry[];
 }
 
@@ -99,6 +104,7 @@ export async function createNeonActivitySnapshot(
       errors: entries.filter((entry) => entry.status === "error").length
     },
     source: resolveGatewayStatePaths(projectRoot),
+    recaps: await createActivityRecaps(projectRoot, runs),
     entries
   };
 }
@@ -120,6 +126,12 @@ export function renderNeonActivityReport(snapshot: INeonActivitySnapshot): strin
     `Entries: ${snapshot.totals.entries}`,
     `Runs: ${snapshot.totals.runs}`,
     `Errors: ${snapshot.totals.errors}`,
+    ...snapshot.recaps.slice(0, 10).map((chat) => [
+      `Chat ${chat.threadId ?? chat.channelId} (${chat.status}) ${chat.topic}`,
+      ...(chat.result ? [`   Last result: ${chat.result}`] : []),
+      ...(chat.failure ? [`   Failure: ${chat.failure}`] : []),
+      `   Open tasks (${chat.openTaskCount ?? "?"}): ${chat.openTasks.join(" · ")}`
+    ].join("\n")),
     ...lines
   ].join("\n");
 }

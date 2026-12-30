@@ -1,3 +1,6 @@
+// Adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 /**
  * Adapted in part from OpenClaw extensions/discord/src/approval-handler.runtime.ts.
  * See THIRD_PARTY_NOTICES.md for attribution and license details.
@@ -6,8 +9,16 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { readNeonCodexUsageLimitFailure, type ICodexUsageLimitFailure } from "../harness/codexRateLimits.js";
+import { formatBerlinStamp, formatNeonCodexUsageLimitNotice } from "../harness/codexRateLimitsFormat.js";
+import { readCodexThreadBinding } from "../harness/bindingStore.js";
+import { deriveCodexSessionKey } from "../harness/sessionKey.js";
+import type { ICodexHarness } from "../harness/types.js";
+import { createNeonDiscordIngressDecision, type INeonDiscordIngressPolicy, type INeonDiscordMessageEnvelope } from "./discordIngress.js";
+import { createSessionBindingFromGatewayMessage } from "./shadowGateway.js";
+import { createNeonSessionActorQueue } from "./sessionActorQueue.js";
 import { redactText } from "../harness/redaction.js";
-import type { INeonGatewayShadowRun, TNeonGatewayRunStatus } from "./types.js";
+import type { INeonGatewayInboundMessage, INeonGatewayShadowRun, TNeonGatewayRunStatus } from "./types.js";
 import { readNeonGatewayRuns } from "./runStore.js";
 import type { INeonDeliveryQueueTarget } from "./deliveryQueue.js";
 import {
@@ -26,11 +37,13 @@ import {
   neonDiscordSeverityColors
 } from "./discordUiColors.js";
 import type { INeonOutboundSendResult } from "./outboundSender.js";
+import type { INeonCanaryReplyLoopResult } from "./canaryReplyLoop.js";
 
-export type TNeonDiscordRecoveryAction = "retry" | "continue" | "close";
+export type TNeonDiscordRecoveryAction = "retry" | "continue" | "schedule" | "close";
 export type TNeonDiscordRecoveryStatus =
   | "preparing"
   | "pending"
+  | "scheduled"
   | "running"
   | "recovered"
   | "failed-again"
@@ -50,6 +63,8 @@ export interface INeonDiscordRecoverySession {
   readonly updatedAt: string;
   readonly retryCustomId?: string;
   readonly continueCustomId?: string;
+  readonly scheduleCustomId?: string;
+  readonly retryAt?: string;
   readonly closeCustomId?: string;
   readonly cardMessageId?: string;
   readonly selectedAction?: TNeonDiscordRecoveryAction;
@@ -67,7 +82,8 @@ export interface INeonDiscordRecoveryTransport {
 }
 
 export interface INeonDiscordRecoveryExecutionRequest {
-  readonly action: Exclude<TNeonDiscordRecoveryAction, "close">;
+  readonly action: "retry" | "continue";
+  readonly requiredThreadId?: string;
   readonly run: INeonGatewayShadowRun;
 }
 
@@ -75,12 +91,17 @@ export interface ICreateNeonDiscordRecoveryRuntimeOptions {
   readonly projectRoot: string;
   readonly registry: INeonDiscordComponentActionRegistry;
   readonly transport: INeonDiscordRecoveryTransport;
-  readonly canContinue: (run: INeonGatewayShadowRun) => Promise<boolean>;
+  readonly canContinue: (run: INeonGatewayShadowRun, requiredThreadId?: string) => Promise<boolean>;
   readonly execute: (
     request: INeonDiscordRecoveryExecutionRequest
-  ) => Promise<{ readonly runId: string; readonly status: TNeonGatewayRunStatus }>;
+  ) => Promise<{
+    readonly runId: string;
+    readonly status: TNeonGatewayRunStatus;
+    readonly reply?: Pick<INeonCanaryReplyLoopResult, "state" | "outboundSent" | "messageId">;
+  }>;
   readonly now?: () => Date;
   readonly ttlMs?: number;
+  readonly onScheduleError?: () => void;
 }
 
 export type TNeonDiscordRecoveryStartResult =
@@ -91,10 +112,104 @@ export type TNeonDiscordRecoveryStartResult =
 export interface INeonDiscordRecoveryRuntime {
   start(run: INeonGatewayShadowRun): Promise<TNeonDiscordRecoveryStartResult>;
   handleAction(context: INeonDiscordComponentActionContext): Promise<INeonDiscordComponentActionOutcome>;
+  noteInput?(sessionKey: string, userId: string): void;
+  shutdown?(): Promise<void>;
 }
 
 const RECOVERY_ACTION_PREFIX = "run-recovery:";
 const DEFAULT_RECOVERY_TTL_MS = 30 * 60 * 1_000;
+const MAX_RECOVERY_TTL_MS = 24 * 60 * 60 * 1_000;
+
+const quotaMessagePrefix = "recovery-quota:";
+
+export function discordQuotaSourceRunId(run: INeonGatewayShadowRun): string | undefined {
+  const messageId = run.request.messageId;
+  return messageId?.startsWith(quotaMessagePrefix) ? messageId.slice(quotaMessagePrefix.length) : undefined;
+}
+
+export function isNeonDiscordQuotaContinuation(run: INeonGatewayShadowRun): boolean {
+  return discordQuotaSourceRunId(run) !== undefined;
+}
+
+interface IQuotaOffer {
+  readonly sessionKey: string;
+  readonly ownerUserId: string;
+  readonly retryAt: string;
+  readonly threadId: string;
+  timer?: NodeJS.Timeout;
+}
+
+async function quotaThread(
+  options: ICreateNeonDiscordRecoveryRuntimeOptions,
+  run: INeonGatewayShadowRun
+): Promise<string | undefined> {
+  const interruptedThreadId = readNeonCodexUsageLimitFailure(run.events)?.interruptedThreadId;
+  if (!interruptedThreadId || isNeonDiscordQuotaContinuation(run) ||
+      run.harnessId !== "codex-app-server" || run.runtime?.provider !== "openai" ||
+      run.runtime.runtime !== "codex" || run.runtime.lane !== run.harnessId) {
+    return undefined;
+  }
+  const binding = await readCodexThreadBinding(options.projectRoot, run.harnessSessionKey);
+  if (!binding || binding.threadId !== interruptedThreadId ||
+      binding.sessionKey !== run.harnessSessionKey || binding.cwd !== run.request.workspaceRoot ||
+      binding.model !== run.runtime.model || !(Date.parse(binding.updatedAt) >= Date.parse(run.startedAt) &&
+      Date.parse(binding.updatedAt) <= Date.parse(run.completedAt))) {
+    return undefined;
+  }
+  return await options.canContinue(run, binding.threadId) ? binding.threadId : undefined;
+}
+
+/** A button authorizes one continuation. No source message fetch, attachments,
+ * inferred workflow, agent change, provider fallback or fresh thread. */
+export function resolveNeonDiscordQuotaContinuation(input: {
+  readonly run: INeonGatewayShadowRun;
+  readonly requiredThreadId: string;
+  readonly policy: INeonDiscordIngressPolicy;
+  readonly resolveHarness: (message: INeonGatewayInboundMessage) => ICodexHarness;
+}): { message: INeonDiscordMessageEnvelope; policy: INeonDiscordIngressPolicy; harness: ICodexHarness } | undefined {
+  const { run, requiredThreadId } = input;
+  const { request, runtime } = run;
+  if (!requiredThreadId || run.status !== "failed" || request.channel !== "discord" ||
+      run.harnessId !== "codex-app-server" || runtime?.provider !== "openai" || runtime.runtime !== "codex" ||
+      runtime.lane !== run.harnessId || isNeonDiscordQuotaContinuation(run) ||
+      readNeonCodexUsageLimitFailure(run.events)?.interruptedThreadId !== requiredThreadId ||
+      (input.policy.agentId !== request.agentId && !input.policy.agentMentionRoutes?.some((route) => route.agentId === request.agentId))) {
+    return undefined;
+  }
+  // The owner clicked a component directed at this bot. All sender, channel,
+  // guild and current session checks still apply to the synthetic message.
+  const policy: INeonDiscordIngressPolicy = { ...input.policy, agentId: request.agentId, mentionPolicy: "never" };
+  const message: INeonDiscordMessageEnvelope = {
+    accountId: request.accountId,
+    channelId: request.channelId,
+    ...(request.guildId ? { guildId: request.guildId } : {}),
+    ...(request.threadId ? { threadId: request.threadId } : {}),
+    messageId: quotaMessagePrefix + run.runId,
+    author: { id: request.userId, username: request.userDisplayName ?? "operator", bot: false },
+    content: "Setze den durch das Kontingent unterbrochenen Auftrag in diesem Thread fort. Prüfe zuerst den bisherigen Stand. Wiederhole keine bereits ausgeführten oder unklaren Aktionen. Bei fehlendem Kontext oder unklarem Ergebnis frage nach. Diese Fortsetzung erteilt keine neue Freigabe. Kaufe keine Credits und wechsle keinen Anbieter.",
+    createdAt: new Date().toISOString()
+  };
+  const decision = createNeonDiscordIngressDecision(message, policy);
+  if (decision.state !== "accepted" || decision.message.agentId !== request.agentId ||
+      deriveCodexSessionKey(createSessionBindingFromGatewayMessage(decision.message)) !== run.harnessSessionKey) {
+    return undefined;
+  }
+  const resolved = input.resolveHarness(decision.message);
+  const current = resolved.runtime;
+  if (resolved.id !== run.harnessId || !current || current.provider !== runtime.provider ||
+      current.runtime !== runtime.runtime || current.lane !== runtime.lane ||
+      current.model !== runtime.model || current.effort !== runtime.effort) {
+    return undefined;
+  }
+  const harness: ICodexHarness = {
+    ...resolved,
+    run: async (turn) => {
+      if (deriveCodexSessionKey(turn.binding) !== run.harnessSessionKey) throw new Error("Quota session changed");
+      return await resolved.run({ ...turn, requiredThreadId });
+    }
+  };
+  return { message, policy, harness };
+}
 
 export function isNeonDiscordRecoveryActionType(actionType: string): boolean {
   return actionType.startsWith(RECOVERY_ACTION_PREFIX);
@@ -128,39 +243,40 @@ export function createNeonDiscordRecoveryRuntime(
 ): INeonDiscordRecoveryRuntime {
   const now = options.now ?? (() => new Date());
   const ttlMs = normalizeTtl(options.ttlMs);
+  // Authority to resume lives only in this tap. A persisted card or a process
+  // restart must never recreate a timer or silently adopt a different thread.
+  const offers = new Map<string, IQuotaOffer>();
+  const actions = createNeonSessionActorQueue();
+  const background = new Set<Promise<void>>();
+  let stopping = false;
 
-  const handleAction = async (
-    context: INeonDiscordComponentActionContext
+  const forget = (id: string): void => {
+    clearTimeout(offers.get(id)?.timer);
+    offers.delete(id);
+  };
+
+  const track = (id: string, operation: () => Promise<void>): void => {
+    const task = actions.run(id, operation).catch(() => {
+      forget(id);
+      options.onScheduleError?.();
+    });
+    background.add(task);
+    void task.then(() => background.delete(task));
+  };
+
+  const close = async (session: INeonDiscordRecoverySession): Promise<void> => {
+    forget(session.recoveryId);
+    await writeRecoverySession(options.projectRoot, {
+      ...session, status: "closed", selectedAction: "close", updatedAt: now().toISOString()
+    });
+  };
+
+  const execute = async (
+    session: INeonDiscordRecoverySession,
+    action: "retry" | "continue",
+    run: INeonGatewayShadowRun,
+    offer?: IQuotaOffer
   ): Promise<INeonDiscordComponentActionOutcome> => {
-    const recoveryId = requireRecoveryId(context.resourceRef ?? "");
-    const session = await readNeonDiscordRecoverySession(options.projectRoot, recoveryId);
-    if (!session) {
-      throw new Error("Discord recovery session is unavailable");
-    }
-    if (session.ownerUserId !== context.interaction.userId || session.sessionKey !== context.sessionKey) {
-      throw new Error("Discord recovery session scope changed");
-    }
-    if (session.status !== "pending" || Date.parse(session.expiresAt) <= now().getTime()) {
-      throw new Error("Discord recovery session is no longer pending");
-    }
-    const action = parseRecoveryActionType(context.actionType);
-    if (!session.allowedActions.includes(action)) {
-      throw new Error("Discord recovery action is not allowed for this run");
-    }
-    if (action === "close") {
-      await writeRecoverySession(options.projectRoot, {
-        ...session,
-        status: "closed",
-        selectedAction: action,
-        updatedAt: now().toISOString()
-      });
-      return { message: "Recovery geschlossen. Es wurde kein neuer Lauf gestartet." };
-    }
-
-    const run = (await readNeonGatewayRuns(options.projectRoot)).find((candidate) => candidate.runId === session.runId);
-    if (!run || run.status !== "failed") {
-      throw new Error("Failed run for Discord recovery is unavailable");
-    }
     await writeRecoverySession(options.projectRoot, {
       ...session,
       status: "running",
@@ -168,8 +284,17 @@ export function createNeonDiscordRecoveryRuntime(
       updatedAt: now().toISOString()
     });
     try {
-      const executed = await options.execute({ action, run });
-      const recovered = executed.status === "completed";
+      if (offer) {
+        if (stopping || offers.get(session.recoveryId) !== offer || now().getTime() < Date.parse(offer.retryAt)) {
+          await close(session);
+          return { message: "Fortsetzung abgebrochen." };
+        }
+        forget(session.recoveryId);
+      }
+      const executed = await options.execute({ action, run, ...(offer ? { requiredThreadId: offer.threadId } : {}) });
+      const { reply } = executed;
+      const recovered = executed.status === "completed" &&
+        (reply ? reply.state === "delivered" && reply.outboundSent && Boolean(reply.messageId) : !offer);
       await writeRecoverySession(options.projectRoot, {
         ...session,
         status: recovered ? "recovered" : "failed-again",
@@ -194,69 +319,221 @@ export function createNeonDiscordRecoveryRuntime(
     }
   };
 
-  return {
-    start: async (run) => {
-      if (run.status !== "failed") {
-        return { state: "not-applicable", reason: "run-not-failed" };
+  const currentQuotaRun = async (session: INeonDiscordRecoverySession, offer: IQuotaOffer) => {
+    const runs = await readNeonGatewayRuns(options.projectRoot);
+    const run = [...runs].reverse().find((entry) => entry.harnessSessionKey === session.sessionKey);
+    if (!run || run.status !== "failed" || run.runId !== session.runId || createRecoveryId(run) !== session.recoveryId ||
+        run.request.userId !== session.ownerUserId || run.request.channel !== "discord" ||
+        run.request.accountId !== session.target.accountId || run.request.channelId !== session.target.channelId ||
+        run.request.threadId !== session.target.threadId || run.request.guildId !== session.target.guildId ||
+        session.retryAt !== offer.retryAt || readNeonCodexUsageLimitFailure(run.events)?.retryAt?.toISOString() !== offer.retryAt ||
+        await quotaThread(options, run) !== offer.threadId || offers.get(session.recoveryId) !== offer || stopping) {
+      return undefined;
+    }
+    return run;
+  };
+
+  const arm = (id: string, offer: IQuotaOffer): void => {
+    const remaining = Date.parse(offer.retryAt) - now().getTime();
+    offer.timer = setTimeout(() => track(id, async () => {
+      if (offers.get(id) !== offer) return;
+      if (now().getTime() < Date.parse(offer.retryAt)) {
+        arm(id, offer);
+        return;
       }
-      if (run.request.channel !== "discord") {
-        return { state: "not-applicable", reason: "not-discord" };
+      const session = await readNeonDiscordRecoverySession(options.projectRoot, id);
+      if (session?.status !== "scheduled" || session.recoveryId !== id) {
+        forget(id);
+        return;
       }
-      const recoveryId = createRecoveryId(run);
-      const existing = await readNeonDiscordRecoverySession(options.projectRoot, recoveryId);
-      if (existing?.status === "pending" && existing.cardMessageId) {
-        return { state: "recovery-pending", recoveryId, messageId: existing.cardMessageId };
+      const run = Date.parse(session.expiresAt) > now().getTime() ? await currentQuotaRun(session, offer) : undefined;
+      if (!run) {
+        await close(session);
+        return;
       }
-      if (existing?.status === "pending") {
-        return { state: "transport-error", recoveryId };
+      await execute(session, "continue", run, offer);
+    }), Math.max(0, Math.min(MAX_RECOVERY_TTL_MS, remaining)));
+    offer.timer.unref();
+  };
+
+  const handleAction = async (
+    context: INeonDiscordComponentActionContext
+  ): Promise<INeonDiscordComponentActionOutcome> => {
+    const id = requireRecoveryId(context.resourceRef ?? "");
+    return await actions.run(id, async () => {
+      const session = await readNeonDiscordRecoverySession(options.projectRoot, id);
+      if (!session || session.recoveryId !== id || session.ownerUserId !== context.interaction.userId ||
+          session.sessionKey !== context.sessionKey || session.target.guildId !== context.interaction.guildId ||
+          (session.target.threadId ?? session.target.channelId) !== context.interaction.channelId ||
+          (context.interaction.messageId && session.cardMessageId !== context.interaction.messageId)) {
+        throw new Error("Discord recovery session scope changed");
       }
-      if (existing && existing.status !== "preparing") {
-        return { state: "not-applicable", reason: "recovery-resolved" };
+      const action = parseRecoveryActionType(context.actionType);
+      if ((session.status !== "pending" && !(session.status === "scheduled" && action === "close")) ||
+          Date.parse(session.expiresAt) <= now().getTime() || !session.allowedActions.includes(action)) {
+        throw new Error("Discord recovery action is no longer available");
       }
-      if (existing && Date.parse(existing.expiresAt) <= now().getTime()) {
-        return { state: "transport-error", recoveryId };
+      if (action === "close") {
+        await close(session);
+        return { message: session.retryAt ? "Fortsetzung abgebrochen." : "Recovery geschlossen. Es wurde kein neuer Lauf gestartet." };
       }
-      const timestamp = now().toISOString();
-      let session = existing?.status === "preparing" && hasRegisteredRecoveryActions(existing)
-        ? existing
-        : await prepareRecoverySession(options, run, recoveryId, timestamp, ttlMs, handleAction);
-      const target = session.target;
-      const rows = createRecoveryRows(session);
-      const body = "⚠️ Lauf fehlgeschlagen. Wähle eine sichere Recovery-Aktion für diese Session.";
-      // Severity-colored card with a client-side live countdown, rebuilt after
-      // OpenClaw's approval cards (extensions/discord/src/approval-handler.runtime.ts).
-      const embed: INeonDiscordEmbed = {
-        description: `Läuft ab ${formatNeonDiscordExpiryCountdown(session.expiresAt)}`,
-        color: neonDiscordSeverityColors.critical
-      };
-      const delivery = await executeNeonExactlyOnceDelivery({
-        projectRoot: options.projectRoot,
-        intentId: `run-recovery-card:${recoveryId}`,
-        runId: run.runId,
-        kind: "text",
-        target,
-        payloadHash: createNeonDeliveryPayloadHash([
-          body,
-          embed.description ?? "",
-          ...rows.flatMap((row) => "buttons" in row ? row.buttons.map((button) => button.customId ?? "") : [])
-        ]),
-        now,
-        send: async (deliveryTarget) => {
-          const posted = await options.transport.postComponents(deliveryTarget, body, rows, [embed]);
-          return toOutboundResult(deliveryTarget, body, posted.messageId, now());
+      if (action === "schedule") {
+        const offer = offers.get(id);
+        if (!offer || !await currentQuotaRun(session, offer) || Date.parse(offer.retryAt) <= now().getTime()) {
+          await close(session);
+          return { message: "Diese Fortsetzung ist nicht mehr aktuell. Es wurde kein Lauf gestartet." };
         }
-      });
-      if ((delivery.state !== "delivered" && delivery.state !== "already-delivered") || !delivery.messageId) {
-        return { state: "transport-error", recoveryId };
+        await writeRecoverySession(options.projectRoot, {
+          ...session, selectedAction: "schedule", status: "scheduled", updatedAt: now().toISOString()
+        });
+        if (offers.get(id) !== offer || stopping) {
+          await close(session);
+          return { message: "Fortsetzung abgebrochen." };
+        }
+        clearTimeout(offer.timer);
+        arm(id, offer);
+        return { message: `Einmalige Fortsetzung um ${formatBerlinStamp(new Date(offer.retryAt)).time} Uhr (Europe/Berlin) vorgemerkt. Abbrechen, eine neue Nachricht oder ein Neustart hebt sie auf.` };
       }
-      session = {
-        ...session,
-        status: "pending",
-        cardMessageId: delivery.messageId,
-        updatedAt: now().toISOString()
-      };
-      await writeRecoverySession(options.projectRoot, session);
-      return { state: "recovery-pending", recoveryId, messageId: delivery.messageId };
+      const run = (await readNeonGatewayRuns(options.projectRoot)).find((candidate) => candidate.runId === session.runId);
+      if (!run || run.status !== "failed" || readNeonCodexUsageLimitFailure(run.events)) {
+        throw new Error("Failed run for Discord recovery is unavailable");
+      }
+      return await execute(session, action, run);
+    });
+  };
+
+  const invalidate = (id: string): void => {
+    forget(id);
+    track(id, async () => {
+      const session = await readNeonDiscordRecoverySession(options.projectRoot, id);
+      if (session?.status === "pending" || session?.status === "scheduled") await close(session);
+    });
+  };
+
+  const preparing = new Set<Pick<IQuotaOffer, "sessionKey" | "ownerUserId">>();
+  const postCard = async (
+    run: INeonGatewayShadowRun,
+    recoveryId: string,
+    scope: Pick<IQuotaOffer, "sessionKey" | "ownerUserId">
+  ): Promise<TNeonDiscordRecoveryStartResult> => {
+    if (run.status !== "failed") {
+      return { state: "not-applicable", reason: "run-not-failed" };
+    }
+    if (run.request.channel !== "discord") {
+      return { state: "not-applicable", reason: "not-discord" };
+    }
+    const existing = await readNeonDiscordRecoverySession(options.projectRoot, recoveryId);
+    if (existing?.status === "pending" && existing.cardMessageId) {
+      return { state: "recovery-pending", recoveryId, messageId: existing.cardMessageId };
+    }
+    if (existing?.status === "pending") {
+      return { state: "transport-error", recoveryId };
+    }
+    if (existing && existing.status !== "preparing") {
+      return { state: "not-applicable", reason: "recovery-resolved" };
+    }
+    if (existing && Date.parse(existing.expiresAt) <= now().getTime()) {
+      return { state: "transport-error", recoveryId };
+    }
+    const timestamp = now().toISOString();
+    const usageLimit = readNeonCodexUsageLimitFailure(run.events);
+    const delay = (usageLimit?.retryAt?.getTime() ?? 0) - Date.parse(timestamp);
+    let threadId: string | undefined;
+    if (delay > 0 && delay < MAX_RECOVERY_TTL_MS && preparing.has(scope) && !stopping) {
+      try {
+        threadId = await quotaThread(options, run);
+      } catch {
+        // A missing binding must not suppress the limit notice itself.
+        options.onScheduleError?.();
+      }
+    }
+    const retryAt = threadId && preparing.has(scope) && !stopping ? usageLimit?.retryAt?.toISOString() : undefined;
+    let session = existing?.status === "preparing" && hasRegisteredRecoveryActions(existing)
+      ? existing
+      : await prepareRecoverySession(options, run, recoveryId, timestamp, ttlMs, handleAction, usageLimit, retryAt);
+    if (threadId && retryAt && session.retryAt === retryAt && preparing.has(scope) && !stopping) {
+      // This only expires an unclicked offer. Only the owner action can arm a turn.
+      const timer = setTimeout(() => forget(recoveryId), Math.max(0, Date.parse(retryAt) - now().getTime()));
+      timer.unref();
+      offers.set(recoveryId, { threadId, retryAt, timer, ownerUserId: session.ownerUserId, sessionKey: session.sessionKey });
+    }
+    const target = session.target;
+    const rows = createRecoveryRows(session);
+    const body = usageLimit
+      ? formatNeonCodexUsageLimitNotice(delay > 0 ? usageLimit.retryAt : undefined) +
+        (session.retryAt ? " Nur nach Klick. Eine neue Nachricht oder ein Neustart hebt die Fortsetzung auf." :
+         delay <= 0 ? " Kein bestätigter zukünftiger Termin." :
+         delay >= MAX_RECOVERY_TTL_MS ? " Ab 24 Stunden Wartezeit ist keine Fortsetzung planbar." : "")
+      : "⚠️ Lauf fehlgeschlagen. Wähle eine sichere Recovery-Aktion für diese Session.";
+    // Severity-colored card with a client-side live countdown, rebuilt after
+    // OpenClaw's approval cards (extensions/discord/src/approval-handler.runtime.ts).
+    // The quota notice already states the provider's reset time.
+    const embed: INeonDiscordEmbed | undefined = usageLimit
+      ? undefined
+      : {
+          description: `Läuft ab ${formatNeonDiscordExpiryCountdown(session.expiresAt)}`,
+          color: neonDiscordSeverityColors.critical
+        };
+    const delivery = await executeNeonExactlyOnceDelivery({
+      projectRoot: options.projectRoot,
+      intentId: `run-recovery-card:${recoveryId}`,
+      retryUncertain: !usageLimit && !isNeonDiscordQuotaContinuation(run),
+      runId: run.runId,
+      kind: "text",
+      target,
+      payloadHash: createNeonDeliveryPayloadHash([
+        body,
+        embed?.description ?? "",
+        ...rows.flatMap((row) => "buttons" in row ? row.buttons.map((button) => button.customId ?? "") : [])
+      ]),
+      now,
+      send: async (deliveryTarget) => {
+        const posted = await options.transport.postComponents(
+          deliveryTarget,
+          body,
+          rows,
+          embed ? [embed] : undefined
+        );
+        return toOutboundResult(deliveryTarget, body, posted.messageId, now());
+      }
+    });
+    if ((delivery.state !== "delivered" && delivery.state !== "already-delivered") || !delivery.messageId) {
+      forget(recoveryId);
+      return { state: "transport-error", recoveryId };
+    }
+    session = {
+      ...session,
+      status: "pending",
+      cardMessageId: delivery.messageId,
+      updatedAt: now().toISOString()
+    };
+    await writeRecoverySession(options.projectRoot, session);
+    return { state: "recovery-pending", recoveryId, messageId: delivery.messageId };
+  };
+
+  return {
+    noteInput(sessionKey, userId) {
+      for (const scope of preparing) {
+        if (scope.sessionKey === sessionKey && scope.ownerUserId === userId) preparing.delete(scope);
+      }
+      for (const [id, offer] of offers) {
+        if (offer.sessionKey === sessionKey && offer.ownerUserId === userId) invalidate(id);
+      }
+    },
+    async shutdown() {
+      stopping = true;
+      for (const id of offers.keys()) invalidate(id);
+      await Promise.all(background);
+    },
+    start: async (run) => {
+      const recoveryId = createRecoveryId(run);
+      const scope = { sessionKey: run.harnessSessionKey, ownerUserId: run.request.userId };
+      preparing.add(scope);
+      try {
+        return await actions.run(recoveryId, () => postCard(run, recoveryId, scope));
+      } finally {
+        preparing.delete(scope);
+      }
     },
     handleAction
   };
@@ -268,13 +545,22 @@ async function prepareRecoverySession(
   recoveryId: string,
   timestamp: string,
   ttlMs: number,
-  handler: (context: INeonDiscordComponentActionContext) => Promise<INeonDiscordComponentActionOutcome>
+  handler: (context: INeonDiscordComponentActionContext) => Promise<INeonDiscordComponentActionOutcome>,
+  usageLimit: ICodexUsageLimitFailure | undefined,
+  retryAt: string | undefined
 ): Promise<INeonDiscordRecoverySession> {
-  const expiresAt = new Date(Date.parse(timestamp) + ttlMs).toISOString();
-  const canContinue = run.harnessId === "codex-app-server" && await options.canContinue(run);
+  const createdMs = Date.parse(timestamp);
+  const expiresAt = new Date(retryAt
+    ? Math.min(Date.parse(retryAt) + ttlMs, createdMs + MAX_RECOVERY_TTL_MS)
+    : createdMs + ttlMs).toISOString();
+  const resumedQuota = isNeonDiscordQuotaContinuation(run);
+  const sourceId = resumedQuota ? undefined : run.request.messageId;
+  const canContinue = !resumedQuota && !usageLimit &&
+    run.harnessId === "codex-app-server" && await options.canContinue(run);
   const allowedActions: readonly TNeonDiscordRecoveryAction[] = [
-    ...(run.request.messageId ? ["retry" as const] : []),
+    ...(sourceId && !usageLimit ? ["retry" as const] : []),
     ...(canContinue ? ["continue" as const] : []),
+    ...(retryAt ? ["schedule" as const] : []),
     "close"
   ];
   const target: INeonDeliveryQueueTarget = {
@@ -283,7 +569,7 @@ async function prepareRecoverySession(
     ...(run.request.guildId ? { guildId: run.request.guildId } : {}),
     channelId: run.request.channelId,
     ...(run.request.threadId ? { threadId: run.request.threadId } : {}),
-    ...(run.request.messageId ? { replyToMessageId: run.request.messageId } : {})
+    ...(sourceId ? { replyToMessageId: sourceId } : {})
   };
   let session: INeonDiscordRecoverySession = {
     version: 1,
@@ -294,6 +580,7 @@ async function prepareRecoverySession(
     target,
     allowedActions,
     status: "preparing",
+    ...(retryAt ? { retryAt } : {}),
     expiresAt,
     createdAt: timestamp,
     updatedAt: timestamp
@@ -308,7 +595,7 @@ async function prepareRecoverySession(
       sessionKey: session.sessionKey,
       actionType: `${RECOVERY_ACTION_PREFIX}${action}`,
       interactionKind: "button",
-      consumptionKey: `run-recovery:${recoveryId}`,
+      ...(retryAt ? {} : { consumptionKey: `run-recovery:${recoveryId}` }),
       resourceRef: recoveryId,
       expiresAt,
       handler
@@ -317,11 +604,13 @@ async function prepareRecoverySession(
   }
   const retryCustomId = actionIds.get("retry");
   const continueCustomId = actionIds.get("continue");
+  const scheduleCustomId = actionIds.get("schedule");
   const closeCustomId = actionIds.get("close");
   session = {
     ...session,
     ...(retryCustomId ? { retryCustomId } : {}),
     ...(continueCustomId ? { continueCustomId } : {}),
+    ...(scheduleCustomId ? { scheduleCustomId } : {}),
     ...(closeCustomId ? { closeCustomId } : {}),
     updatedAt: timestamp
   };
@@ -335,7 +624,7 @@ function hasRegisteredRecoveryActions(session: INeonDiscordRecoverySession): boo
       ? Boolean(session.retryCustomId)
       : action === "continue"
         ? Boolean(session.continueCustomId)
-        : Boolean(session.closeCustomId)
+        : action === "schedule" ? Boolean(session.scheduleCustomId && session.retryAt) : Boolean(session.closeCustomId)
   );
 }
 
@@ -347,8 +636,11 @@ function createRecoveryRows(session: INeonDiscordRecoverySession): readonly TNeo
     ...(session.continueCustomId
       ? [{ label: "Fortsetzen", style: "secondary" as const, customId: session.continueCustomId }]
       : []),
+    ...(session.scheduleCustomId && session.retryAt
+      ? [{ label: `Um ${formatBerlinStamp(new Date(session.retryAt)).time} fortsetzen`, style: "primary" as const, customId: session.scheduleCustomId }]
+      : []),
     ...(session.closeCustomId
-      ? [{ label: "Schließen", style: "danger" as const, customId: session.closeCustomId }]
+      ? [{ label: session.scheduleCustomId ? "Abbrechen" : "Schließen", style: "danger" as const, customId: session.closeCustomId }]
       : [])
   ];
   if (buttons.length === 0) {
@@ -358,8 +650,8 @@ function createRecoveryRows(session: INeonDiscordRecoverySession): readonly TNeo
 }
 
 function parseRecoveryActionType(actionType: string): TNeonDiscordRecoveryAction {
-  const action = actionType.slice(RECOVERY_ACTION_PREFIX.length);
-  if (action === "retry" || action === "continue" || action === "close") {
+  const action = parseOptionalRecoveryAction(actionType.slice(RECOVERY_ACTION_PREFIX.length));
+  if (action) {
     return action;
   }
   throw new Error("Unknown Discord recovery action");
@@ -392,6 +684,8 @@ function parseRecoverySession(value: unknown): INeonDiscordRecoverySession | und
   }
   const retryCustomId = readString(value["retryCustomId"], 100);
   const continueCustomId = readString(value["continueCustomId"], 100);
+  const scheduleCustomId = readString(value["scheduleCustomId"], 100);
+  const retryAt = readTimestamp(value["retryAt"]);
   const closeCustomId = readString(value["closeCustomId"], 100);
   const cardMessageId = readString(value["cardMessageId"], 100);
   const selectedAction = parseOptionalRecoveryAction(value["selectedAction"]);
@@ -411,6 +705,8 @@ function parseRecoverySession(value: unknown): INeonDiscordRecoverySession | und
     updatedAt,
     ...(retryCustomId ? { retryCustomId } : {}),
     ...(continueCustomId ? { continueCustomId } : {}),
+    ...(scheduleCustomId ? { scheduleCustomId } : {}),
+    ...(retryAt ? { retryAt } : {}),
     ...(closeCustomId ? { closeCustomId } : {}),
     ...(cardMessageId ? { cardMessageId } : {}),
     ...(selectedAction ? { selectedAction } : {}),
@@ -445,18 +741,18 @@ function parseAllowedActions(value: unknown): readonly TNeonDiscordRecoveryActio
   if (!Array.isArray(value) || value.length === 0 || value.length > 3) {
     return undefined;
   }
-  const actions = value.filter((entry): entry is TNeonDiscordRecoveryAction => entry === "retry" || entry === "continue" || entry === "close");
+  const actions = value.filter((entry): entry is TNeonDiscordRecoveryAction => parseOptionalRecoveryAction(entry) !== undefined);
   return actions.length === value.length && new Set(actions).size === actions.length ? actions : undefined;
 }
 
 function parseRecoveryStatus(value: unknown): TNeonDiscordRecoveryStatus | undefined {
-  return value === "preparing" || value === "pending" || value === "running" || value === "recovered" || value === "failed-again" || value === "closed"
+  return value === "preparing" || value === "pending" || value === "scheduled" || value === "running" || value === "recovered" || value === "failed-again" || value === "closed"
     ? value
     : undefined;
 }
 
 function parseOptionalRecoveryAction(value: unknown): TNeonDiscordRecoveryAction | undefined {
-  return value === "retry" || value === "continue" || value === "close" ? value : undefined;
+  return value === "retry" || value === "continue" || value === "schedule" || value === "close" ? value : undefined;
 }
 
 function parseOptionalRunStatus(value: unknown): TNeonGatewayRunStatus | undefined {
@@ -496,7 +792,7 @@ function toOutboundResult(
 
 function normalizeTtl(value: number | undefined): number {
   const ttl = value ?? DEFAULT_RECOVERY_TTL_MS;
-  if (!Number.isSafeInteger(ttl) || ttl < 60_000 || ttl > 24 * 60 * 60 * 1_000) {
+  if (!Number.isSafeInteger(ttl) || ttl < 60_000 || ttl > MAX_RECOVERY_TTL_MS) {
     throw new Error("Discord recovery ttlMs must be between 1 minute and 24 hours");
   }
   return ttl;

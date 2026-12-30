@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Mission Control for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import type { TranslationMap } from "../lib/types.js";
 
 // Slovenščina.
@@ -51,6 +54,19 @@ export const sl: TranslationMap = {
     detailNoRun: "Ni povezane izvedbe",
     detailResult: "Rezultat",
     detailEvents: "Dogodki ({count})",
+  },
+  recaps: {
+    title: "Pregled klepetov",
+    all: "Prikaži vse ({count})",
+    less: "Prikaži manj",
+    running: "V teku",
+    completed: "Končano",
+    cancelled: "Preklicano",
+    failed: "Neuspešno",
+    open: "Odprto ({count})",
+    result: "Zadnji rezultat",
+    unavailable: "Opravila niso na voljo",
+    events: "Dogodki ({entries}) · končano ({done}) · napake ({errors})",
   },
   overview: {
     greetingMorning: "Dobro jutro",

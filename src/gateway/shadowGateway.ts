@@ -1,6 +1,10 @@
+// Discord chat controls adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { createHash } from "node:crypto";
 
 import { resolveNeonAgentAttachment } from "../agents/registry.js";
+import { neonCheckInstructions } from "../automation/automationChecks.js";
 import { redactText } from "../harness/redaction.js";
 import { resolveNeonHarnessRunMode } from "../harness/runModeGate.js";
 import { deriveCodexSessionKey } from "../harness/sessionKey.js";
@@ -31,6 +35,8 @@ import type {
 const previewMaxLength = 180;
 
 export interface INeonGatewayShadowOptions {
+  /** Internal scheduler only. No message content, owner prompt or check ID is promoted to instructions. */
+  readonly scheduledChecks?: true;
   readonly harness: ICodexHarness;
   readonly now?: () => Date;
   readonly createRunId?: (message: INeonGatewayInboundMessage, startedAt: string) => string;
@@ -50,13 +56,16 @@ export async function runNeonGatewayShadow(
   const startedAt = resolveNow(options).toISOString();
   const runId = options.createRunId?.(input.message, startedAt) ?? createShadowRunId(input.message, startedAt);
   const abortSignal = options.resolveAbortSignal?.(runId, input.message);
-  const harnessInput = createHarnessInputFromGatewayMessage(
+  const baseInput = createHarnessInputFromGatewayMessage(
     input,
     options.resolveAgent,
     runId,
     abortSignal,
     options.onHarnessEvent
   );
+  const harnessInput = options.scheduledChecks
+    ? { ...baseInput, prompt: `${neonCheckInstructions}\n\n${baseInput.prompt}` }
+    : baseInput;
   const request = createGatewayRunRequest(input.message, startedAt);
 
   await options.onRunStarted?.(
@@ -179,6 +188,8 @@ export function createHarnessInputFromGatewayMessage(
     ...(runId ? { runId } : {}),
     ...(abortSignal ? { abortSignal } : {}),
     ...(onEvent ? { onEvent } : {}),
+    ...(input.message.channel === "discord" && input.message.userId.trim()
+      ? { controlScope: deriveDiscordControlScope(input.message) } : {}),
     prompt: renderGatewayPrompt(input.message),
     binding: createSessionBindingFromGatewayMessage(input.message),
     memory: input.memory,
@@ -197,6 +208,14 @@ function resolveGatewayAgentOrThrow(
   }
 
   return agent;
+}
+
+// A shared session alone cannot prove who submitted the turn or which channel it came from.
+export function deriveDiscordControlScope(message: INeonGatewayInboundMessage): string {
+  return createHash("sha256").update(JSON.stringify([
+    message.channel, message.accountId, message.guildId, message.channelId, message.threadId,
+    message.agentId, message.userId
+  ])).digest("hex");
 }
 
 export function createSessionBindingFromGatewayMessage(

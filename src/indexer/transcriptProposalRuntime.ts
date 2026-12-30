@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { redactSnapshotText } from "../harness/redaction.js";
 import { createNeonFallbackLlmInvoker } from "../llm/llmFallbackInvoker.js";
 import type { INeonLlmGate, INeonLlmInvoker, TNeonLlmModel } from "../llm/llmRuntime.js";
@@ -461,12 +464,16 @@ export async function runNeonTranscriptDecisionProposals(
 // the indexed chat log — the decision pass then also demands the 1-based
 // source_message_index the voice detector resolves against.
 function formatMessagesForPrompt(messages: readonly INeonTranscriptMessage[]): string {
-  return messages
-    .map(
-      (message) =>
-        `[${message.messageIndex}] [${message.role === "user" ? "Operator" : "Neo"}]: ${message.text}`
-    )
-    .join("\n");
+  const lines: string[] = [];
+  let previous: number | undefined;
+  for (const message of messages) {
+    if (previous !== undefined && message.messageIndex > previous + 1) {
+      lines.push("[… Nachrichten ausgelassen. Spätere Korrekturen haben Vorrang. …]");
+    }
+    lines.push(`[${message.messageIndex}] [${message.role === "user" ? "Operator" : "Neo"}]: ${message.text}`);
+    previous = message.messageIndex;
+  }
+  return lines.join("\n");
 }
 
 function buildSummaryPrompt(session: INeonTranscriptSessionDigest): string {

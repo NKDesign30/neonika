@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -53,7 +56,7 @@ describe("Neon transcript extract — per-turn messages", () => {
     }
   });
 
-  it("keeps only the last 80 turns but preserves absolute indexes", async () => {
+  it("reserves one of 80 slots for the first user request and preserves absolute indexes", async () => {
     const dir = await mkdtemp(join(tmpdir(), "neon-extract-"));
     try {
       const file = join(dir, "s.jsonl");
@@ -65,7 +68,8 @@ describe("Neon transcript extract — per-turn messages", () => {
       const extract = await extractNeonTranscript(file, { includeMessages: true });
       assert.ok(extract.messages);
       assert.equal(extract.messages.length, 80);
-      assert.equal(extract.messages[0]?.messageIndex, 11);
+      assert.equal(extract.messages[0]?.messageIndex, 1);
+      assert.equal(extract.messages[1]?.messageIndex, 12);
       assert.equal(extract.messages[79]?.messageIndex, 90);
       assert.equal(extract.messageCount, 90);
     } finally {

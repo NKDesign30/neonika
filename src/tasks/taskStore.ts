@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
@@ -33,6 +36,7 @@ export interface INeonTaskStatePaths {
 }
 
 export interface INeonTaskReadOptions {
+  readonly onInvalidRecord?: () => void;
   readonly maxRecords?: number;
 }
 
@@ -82,7 +86,11 @@ export async function readNeonTaskRecords(
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
-    .map(parseTaskLine)
+    .map((line) => {
+      const record = parseTaskLine(line);
+      if (!record) options.onInvalidRecord?.();
+      return record;
+    })
     .filter((record): record is INeonTaskRecord => record !== undefined);
 
   return options.maxRecords ? records.slice(-options.maxRecords) : records;

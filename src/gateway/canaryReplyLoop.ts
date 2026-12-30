@@ -6,6 +6,7 @@ import type { INeonDeliveryQueueTarget } from "./deliveryQueue.js";
 import type { TNeonOutboundStage } from "../core/cutover.js";
 import { redactText } from "../harness/redaction.js";
 import { formatNeonDiscordReplyText } from "./discordReplyFormat.js";
+import { isNeonDiscordQuotaContinuation } from "./discordRecoveryFlow.js";
 import { createNeonLocalMediaAttachmentsFromText } from "./localMediaAttachment.js";
 import type { INeonGatewayShadowRun } from "./types.js";
 import {
@@ -82,8 +83,11 @@ export interface IDeliverNeonCanaryReplyForRunOptions {
 }
 
 export async function deliverNeonCanaryReplyForRun(
-  options: IDeliverNeonCanaryReplyForRunOptions
+  input: IDeliverNeonCanaryReplyForRunOptions
 ): Promise<INeonCanaryReplyLoopResult> {
+  const options = isNeonDiscordQuotaContinuation(input.run)
+    ? { ...input, replyMode: "channel" as const, retryUncertain: false }
+    : input;
   const target = resolveCanaryReplyTarget(options.run, options.replyMode ?? "reply");
   // Agent-authored markers (poll, card, buttons) ride inside finalText; strip
   // them before any formatting/media work so raw marker syntax can never reach

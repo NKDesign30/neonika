@@ -11,30 +11,50 @@ does not survive someone vendoring a single directory out of this repo.
 
 ## NK Design Mission Control
 
-The Sites view, full Workboard replay detail and their related styles were
+The Sites view, Activity recaps, Workboard replay detail and related styles were
 adapted from NK Design's first-party Neon Mission Control implementation for
 Neonika. Copyright (c) NK Design; included with owner permission under this
 repository's MIT license.
 
 | Neonika file | Adapted surface |
 | --- | --- |
+| `ui/src/ui/views/activity.ts`, `ui/src/ui/views/activity.test.ts` | Per-conversation summaries, replay and view tests |
 | `ui/src/ui/views/sites.ts` | Sites reach and analytics view |
 | `ui/src/ui/views/workboard.ts` | Workboard pagination and replay detail |
 | `src/gateway/neonSites.ts` | Public-safe Sites projection |
 | `ui/src/ui/components/run-detail.ts` | Shared terminal-run detail overlay |
 | `ui/src/ui/components/run-detail.test.ts` | Run-detail tests |
 | `ui/src/styles/app.css` | Workboard detail overlay styles |
-| `ui/src/styles/views.css` | Sites view styles |
+| `ui/src/styles/views.css` | Sites view styles, responsive activity recaps |
 
 ## NK Design Neon Runtime
 
 The Memory, live-indexer, redaction, run stall watchdog, Doctor service audit,
-Slack channel, scheduled-turn cron, schedule proposal and Mission Control operator view work below
+Slack channel, Discord chat controls, recurring jobs, transcript extraction
+and Mission Control operator view work below
 was adapted from NK Design's first-party Neon runtime for Neonika. Copyright (c)
 NK Design; included with owner permission under this repository's MIT license.
 
 | Neonika file | Adapted surface |
 | --- | --- |
+| `src/indexer/transcriptExtract.ts`, `src/indexer/transcriptProposalRuntime.ts` | Bounded transcripts and gaps in indexed prompts |
+| `src/automation/automationChecks.ts`, `src/automation/automationReview.ts`, `src/automation/cronReviewCli.ts` | Partial results, follow-up checks and owner review |
+| `src/gateway/activityRecaps.ts`, `src/gateway/activitySnapshot.ts`, `src/tasks/taskStore.ts` | Chat summaries with linked task availability |
+| `src/gateway/discordChatControls.ts`, `src/gateway/inFlightRunRegistry.ts`, `src/gateway/shadowGateway.ts` | Turn ownership and private branch control |
+| `src/gateway/discordSideCommands.ts`, `src/gateway/discordSideFile.ts` | Independent side questions and bounded file excerpts |
+| `src/gateway/discordSlashCommandPayload.ts`, `src/gateway/discordSlashDispatch.ts` | Private slash commands |
+| `src/gateway/discordRecoveryFlow.ts`, `src/gateway/discordShadowTap.ts`, `src/gateway/runStore.ts` | Single-use continuation, cancellation and safe run output |
+| `src/harness/jsonRpcClient.ts`, `test/json-rpc-client.test.ts` | Error replies to denied host tools |
+| `src/harness/appServerProtocol.ts`, `src/harness/bindingStore.ts`, `src/harness/stdioTransport.ts` | App-server operations, completed turns and branch shutdown |
+| `src/harness/codexRateLimits.ts`, `src/harness/codexRateLimitsFormat.ts` | Confirmed quota reset and user hints |
+| `src/llm/discordPassiveTurn.ts`, `src/llm/discordSideModel.ts` | Ephemeral side questions without tools |
+| `src/cli.ts`, `src/index.ts` | Command wiring and exports |
+| `test/transcript-extract-messages.test.ts`, `test/transcript-snapshot.test.ts` | Transcript boundaries and prompt coverage |
+| `test/codex-discord-quota.test.ts`, `test/discord-recovery-flow.test.ts`, `test/discord-shadow-tap.test.ts` | Quota recovery and owner checks |
+| `test/discord-chat-controls.test.ts`, `test/discord-slash-deploy-transport.test.ts` | Steering, private forks and slash payloads |
+| `test/discord-side-file.test.ts`, `test/discord-side-model.test.ts` | Side questions and file isolation |
+| `test/app-server-contract.test.ts`, `test/stdio-transport.test.ts` | Native protocol and transport shutdown |
+| `test/gateway-http-server.test.ts`, `test/gateway-session-activity.test.ts` | Activity API and recap projection |
 | `src/indexer/memoryIndexActivity.ts` | Redacted live-indexer activity snapshots |
 | `src/harness/redaction.ts` | Vendor token, PEM and linear redaction rules; bounded snapshot tail |
 | `src/channels/slackInbound.ts` | Slack event parsing and default-deny admission |
@@ -55,26 +75,26 @@ NK Design; included with owner permission under this repository's MIT license.
 | `src/memory/neonMemoryEmbeddingBackfill.ts` | Gated embedding backfill |
 | `src/memory/neonMemoryRecallTelemetry.ts` | Recall-gap telemetry |
 | `src/automation/cronSchedule.ts` | IANA wall-clock cron slots across DST changes; latest due window with a 24 h catch-up bound |
-| `src/automation/cronStore.ts` | Scheduled-turn job fields: zone, one-shot time, prompt, agent, active hours, quiet flag, owner |
-| `src/automation/cronJobHealth.ts` | Scheduled-turn failure backoff, auto-disable and owner notice |
-| `src/automation/cronDaemonService.ts` | Failure bookkeeping and owner notice per daemon tick |
-| `src/automation/cronRunExecutor.ts` | `NO_REPLY` instruction and per-window outcomes of cron turns |
-| `src/automation/scheduledAgentExecution.ts` | Silent `NO_REPLY` turns and unconfirmed posts that are never sent again |
+| `src/automation/cronStore.ts` | Scheduled-turn job fields: zone, one-shot time, prompt, agent, active hours, quiet flag, owner, partial check state and owner review decisions |
+| `src/automation/cronJobHealth.ts` | Scheduled-turn failure backoff, auto-disable and owner notice, bounded review history |
+| `src/automation/cronDaemonService.ts` | Failure bookkeeping and owner notice per daemon tick, partial check recording |
+| `src/automation/cronRunExecutor.ts` | `NO_REPLY` instruction and per-window outcomes of cron turns, recurring check context |
+| `src/automation/scheduledAgentExecution.ts` | Silent `NO_REPLY` turns and unconfirmed posts that are never sent again, private check metadata |
 | `src/gateway/deliveryReceiptStore.ts` | `retryUncertain` option for unconfirmed delivery attempts |
 | `src/automation/scheduledTurnDescribe.ts` | German schedule sentences and the minimum gap of a cron expression |
 | `src/automation/scheduledTurnMarker.ts` | Schedule proposal marker instruction and parser |
 | `src/automation/scheduledTurnProposals.ts` | Inert agent schedule proposals, their limits and `cron-propose` |
 | `src/gateway/scheduledTurnCards.ts` | Owner-only Discord card that activates or dismisses a proposal |
 | `src/gateway/scheduledTurnCardsSmoke.ts` | Schedule card smoke through the Discord tap |
-| `src/gateway/canaryReplyLoop.ts` | Schedule card as the one reply message |
+| `src/gateway/canaryReplyLoop.ts` | Schedule card as the one reply message, thread-only recovery replies |
 | `src/doctor/scheduledTurnsCheck.ts` | Doctor row for active, proposed, disabled and failing scheduled turns |
 | `src/automation/scheduledAgentExecution.ts` | Scheduled runs kept out of the chat context unless posted |
-| `src/gateway/runStallWatchdog.ts` | Run stall watchdog with one recovery turn |
+| `src/gateway/runStallWatchdog.ts` | Run stall watchdog with one recovery turn, active turn steering |
 | `src/gateway/runStallWatchdogSmoke.ts` | Stall watchdog smoke through the Discord tap |
 | `src/gateway/discordProgressCard.ts` | Elapsed minutes and stall notices on the progress card |
-| `src/harness/codexAppServerHarness.ts` | Thread and turn scoping, turn-state and activity reporting |
-| `src/harness/threadRun.ts` | Turn id on projected errors |
-| `src/harness/types.ts` | Harness turn-state and activity callbacks |
+| `src/harness/codexAppServerHarness.ts` | Thread and turn scoping, turn-state and activity reporting, bound quota recovery and completed thread checkpoints |
+| `src/harness/threadRun.ts` | Turn id on projected errors, private forks and turn steering |
+| `src/harness/types.ts` | Harness turn-state and activity callbacks, continuation and steering contracts |
 | `src/gateway/hostAllowlist.ts` | Gateway Host allowlist against DNS rebinding |
 | `src/text/fileTail.ts` | Bounded tail read of regular files |
 | `src/missionControl/operatorKeyValues.ts` | Fail-closed credential key/value scan for operator views |
@@ -93,18 +113,18 @@ NK Design; included with owner permission under this repository's MIT license.
 | `ui/src/ui/views/cron.ts` | Cron view with zone, local next run, prompt preview, agent, active hours, quiet flag, failures, pause and proposals |
 | `ui/src/ui/format.ts` | Locale-aware number, date and relative time formatting |
 | `ui/src/i18n/lib/translate.ts` | Fallback and plural translation helpers |
-| `ui/src/i18n/locales/en.ts`, `ui/src/i18n/locales/de.ts` | Operator view and cron view strings |
+| `ui/src/i18n/locales/en.ts`, `ui/src/i18n/locales/de.ts`, `ui/src/i18n/locales/sl.ts` | Operator and cron views, chat recaps |
 | `ui/src/styles/views.css` | Operator view styles |
 | `test/memory-index-activity.test.ts` | Memory activity coverage |
 | `test/memory-maintenance-gate.test.ts` | Maintenance gate coverage |
 | `test/cron-scheduled-turns.test.ts` | Scheduled-turn store, daemon and `cron-add` coverage |
-| `test/cron-scheduled-turn-safety.test.ts` | One run per window, `NO_REPLY`, backoff, auto-disable and uncertain delivery coverage |
+| `test/cron-scheduled-turn-safety.test.ts` | One run per window, `NO_REPLY`, backoff, auto-disable and uncertain delivery coverage, check repair and job review cases |
 | `test/cron-zoned-schedule.test.ts` | Zoned cron slot coverage |
 | `test/neon-memory-db-open.test.ts` | SQLite policy coverage |
 | `test/neon-memory-embedding-backfill.test.ts` | Backfill coverage |
 | `test/redaction-linear-rules.test.ts` | Linear rule and backtracking coverage |
 | `test/redaction-vendor-tokens.test.ts` | Vendor token coverage |
-| `test/run-stall-watchdog.test.ts` | Stall watchdog coverage |
+| `test/run-stall-watchdog.test.ts` | Stall watchdog coverage, live steering cases |
 | `test/app-server-harness.test.ts` | Turn scoping, turn-state and activity cases |
 | `test/discord-progress-card.test.ts` | Elapsed-minute and stall-notice cases |
 | `test/service-audit.test.ts` | Service audit coverage |
@@ -168,6 +188,20 @@ SOFTWARE.
 ## OpenClaw
 
 Copyright (c) 2026 OpenClaw Foundation — MIT (full text below).
+
+### OpenClaw design references for conversations and recurring jobs
+
+The following behaviors use designs from
+[OpenClaw at 9ba37f9491](https://github.com/openclaw/openclaw/tree/9ba37f9491c45bbdac79f60f7a011e67ed0d1ad4).
+These changes use local implementations. The references describe behavior only.
+
+| Behavior | Upstream reference |
+| --- | --- |
+| Preserve the initial request in a bounded window | `src/agents/sessions/compaction/checkpoint.ts` |
+| Offer one continuation at quota reset | `ui/src/pages/chat/components/chat-scheduled-retry.tsx` |
+| Report partial checks and propose recurring job edits | `src/cron/run-prompt.ts`, `src/cron/service/failure-alerts.ts`, `src/cron/review/review.ts` |
+| Ask a side question, steer a turn and branch a conversation | `docs/tools/btw.md`, `src/auto-reply/reply/commands-btw.ts`, `src/auto-reply/reply/commands-steer.ts`, `src/auto-reply/reply/commands-fork.ts` |
+| Summarize chat activity | `src/gateway/session-activity-summaries.ts` |
 
 ### Copied, with local modifications
 

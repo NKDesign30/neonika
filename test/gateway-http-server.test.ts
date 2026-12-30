@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -671,6 +674,7 @@ describe("Neonika Gateway HTTP server", () => {
 
         assert.equal(response.status, 200);
         assert.equal(body.state, "ready");
+        assert.equal(body.recaps[0]?.runId, "run-http-activity");
         assert.ok(body.entries.some((entry) => entry.kind === "inbound"));
         assert.ok(body.entries.some((entry) => entry.kind === "delivery"));
       } finally {

@@ -10,8 +10,10 @@ import {
   resolveNeonWorkspaceNotesGate,
   type INeonWorkspaceNotesGate
 } from "../workspace/workspaceNotes.js";
+import { neonCheckPrompt, type INeonCheckCheckpoint, type INeonCheckReport } from "./automationChecks.js";
+import { reviewFingerprint } from "./automationReview.js";
 import type { INeonCronDaemonTickResult } from "./cronDaemonRuntime.js";
-import type { INeonCronStoreJob } from "./cronStore.js";
+import { isNeonRecurringAgentJob, type INeonCronStoreJob } from "./cronStore.js";
 import {
   executeNeonScheduledAgentRun,
   neonScheduledNoReplyToken,
@@ -35,6 +37,8 @@ export interface INeonCronRunOutcome {
   readonly state: TNeonScheduledAgentExecutionState | "shadow";
   /** Redacted reason of a failed turn. */
   readonly failure?: string;
+  readonly checks?: INeonCheckReport;
+  readonly messageHash?: string;
 }
 
 export interface INeonCronExecutionResult {
@@ -68,6 +72,7 @@ export interface IExecuteNeonCronRunIntentsOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly agentRuntime?: INeonScheduledAgentRuntime;
   readonly jobs?: readonly INeonCronStoreJob[];
+  readonly checkpoints?: ReadonlyMap<string, readonly INeonCheckCheckpoint[] | undefined>;
   /** Injectable writer for tests; defaults to the real gateway run store. */
   readonly writeRun?: (projectRoot: string, run: INeonGatewayShadowRun) => Promise<void>;
 }
@@ -154,10 +159,11 @@ export async function executeNeonCronRunIntents(
           specification: {
             runId: shadowRun.runId,
             source: "cron",
+            ...(job && isNeonRecurringAgentJob(job) ? { scheduledChecks: true } : {}),
             sourceId: emission.jobId,
             agentId: shadowRun.request.agentId,
             goal: `cron ${emission.jobId}`,
-            content: buildCronAgentPrompt(emission, job),
+            content: buildCronAgentPrompt(emission, job, options.checkpoints?.get(emission.jobId)),
             receivedAt: options.tick.tickAt,
             ...(job?.deliveryTarget ? { deliveryTarget: job.deliveryTarget } : {})
           },
@@ -183,6 +189,10 @@ export async function executeNeonCronRunIntents(
       windowKey: emission.windowKey,
       runId: run.runId,
       state: scheduled?.state ?? "shadow",
+      ...(scheduled?.checks && job && isNeonRecurringAgentJob(job) ? {
+        checks: scheduled.checks,
+        ...(scheduled.state === "executed" && run.finalText.trim() ? { messageHash: reviewFingerprint(run.finalText.trim()) } : {})
+      } : {}),
       ...(failure ? { failure } : {})
     });
 
@@ -242,7 +252,8 @@ export async function executeNeonCronRunIntents(
 
 function buildCronAgentPrompt(
   emission: INeonCronShadowRunEmission,
-  job: INeonCronStoreJob | undefined
+  job: INeonCronStoreJob | undefined,
+  checkpoint: readonly INeonCheckCheckpoint[] | undefined
 ): string {
   const label = job?.label.trim() || emission.jobId;
   return [
@@ -250,6 +261,7 @@ function buildCronAgentPrompt(
     `Window: ${emission.windowKey}.`,
     `Emission: ${emission.kind}.`,
     `This is a scheduled run; nobody is waiting for a direct reply. If there is nothing new to report, reply with exactly ${neonScheduledNoReplyToken}.`,
+    ...(job && isNeonRecurringAgentJob(job) ? neonCheckPrompt(checkpoint) : []),
     job?.prompt ?? "Perform the configured work in read-only mode and report the result concisely."
   ].join("\n");
 }

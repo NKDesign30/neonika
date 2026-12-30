@@ -17,9 +17,11 @@ import {
   type INeonCronExecutionResult
 } from "./cronRunExecutor.js";
 import {
+  isNewCronCheckWindow,
   notifyNeonCronJobAutoDisabled,
   readNeonCronJobHealth,
   recordNeonCronJobOutcomes,
+  selectNeonCronJobHealth,
   writeNeonCronJobHealth,
   type INeonCronJobHealth
 } from "./cronJobHealth.js";
@@ -205,7 +207,14 @@ export function createNeonCronDaemonService(
       ...(options.agentId ? { agentId: options.agentId } : {}),
       workspaceNotesGate,
       ...(options.agentRuntime ? { agentRuntime: options.agentRuntime } : {}),
-      ...(jobs ? { jobs } : {}),
+      ...(jobs ? {
+        jobs,
+        checkpoints: new Map(jobs.map((job) => {
+          const previous = selectNeonCronJobHealth(health, job);
+          const fresh = isNewCronCheckWindow(previous, tick.tick.nextEmitted[job.id]);
+          return [job.id, fresh ? previous?.checkpoint : undefined];
+        }))
+      } : {}),
       ...(options.writeRun ? { writeRun: options.writeRun } : {})
     });
 

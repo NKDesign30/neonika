@@ -392,3 +392,48 @@ neon-sites .flag { width: 17px; height: 12px; border-radius: 2px; flex-shrink: 0
   .logline--tail .logline__lvl { display: none; }
   .select--compact { min-width: 0; width: 100%; max-width: none; }
 }
+
+/* Activity chat recaps */
+.recap {
+  display: grid; width: 100%; gap: 4px; padding: 13px 15px; grid-template-columns: minmax(0, 1fr);
+  border: 0; background: transparent; text-align: left; font: inherit; font-size: 12.5px;
+  line-height: 1.45; color: var(--text-secondary); cursor: pointer; overflow-wrap: anywhere;
+}
+.recap + .recap { border-top: 0.5px solid var(--stroke-hairline); }
+.recap:hover { background: var(--surface-row-hover); }
+.recap:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: -2px; }
+.recap__meta { display: flex; align-items: center; gap: 9px; margin-bottom: 2px; }
+.recap__meta .feed__time { margin-left: auto; }
+.recap__meta .badge { flex-shrink: 0; }
+.recap__topic, .recap b { font-weight: 600; color: var(--text-primary); }
+.recap__topic { font-size: 13px; }
+.recap b { margin-right: 4px; }
+.recap__error { color: var(--status-error); }
+
+/* Keep the chat overview readable beside the desktop navigation on narrow screens. */
+@media (max-width: 860px) {
+  .shell:has(neon-activity) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 50px 48px minmax(0, 1fr);
+    grid-template-areas: "topbar" "nav" "content";
+
+    .nav { flex-direction: row; align-items: center; border: 0; border-bottom: 1px solid var(--stroke-hairline); }
+    .nav__head, .nav__foot, .nav__grouplabel, .nav__item--active::before { display: none; }
+    .nav__new { margin: 0 0 0 8px; width: 36px; font-size: 0; padding: 0; gap: 0; }
+    .nav__scroll { display: flex; padding: 0 8px; overflow-x: auto; }
+    .nav__group { display: flex; flex: none; margin: 0; }
+    .nav__item { width: auto; margin: 0; height: 38px; white-space: nowrap; gap: 6px; }
+    .topbar { padding: 0 12px; gap: 8px; }
+    .search { min-width: 34px; padding: 0 9px; gap: 0; }
+    .search__label { position: absolute; clip-path: inset(50%); }
+    .kbd, .crumb__sep, .crumb__current { display: none; }
+    .page { padding: 16px 12px 32px; gap: 12px; }
+    .page__head, .card__head { flex-wrap: wrap; gap: 8px; }
+    .recap { padding: 12px; }
+    .recap__meta .feed__time { flex-shrink: 0; }
+    .feed__text { overflow-wrap: anywhere; }
+  }
+}
+@media (max-width: 440px) {
+  .shell:has(neon-activity) .topbar .statuspill { display: none; }
+}

@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 /**
  * Adapted in part from OpenClaw src/channels/status-reactions.ts.
  * See THIRD_PARTY_NOTICES.md for attribution and license details.
@@ -20,6 +23,9 @@ import {
   type StringSelectMenuInteraction
 } from "discord.js";
 
+import type { INeonDiscordSideCommands } from "./discordSideCommands.js";
+import type { TCodexAppServerHarnessClientProvider } from "../harness/codexAppServerHarness.js";
+import { isPrivateDiscordCommand, prepareDiscordChatControl } from "./discordChatControls.js";
 import { deriveCodexSessionKey } from "../harness/sessionKey.js";
 import type { ICodexHarness, IMemoryAttachment } from "../harness/types.js";
 import type {
@@ -38,7 +44,7 @@ import type {
   TNeonDiscordSlashOptionValue,
   TNeonGatewayRunWriter
 } from "./discordIngress.js";
-import { createNeonDiscordIngressDecision, runNeonDiscordShadowIngress } from "./discordIngress.js";
+import { createNeonDiscordIngressDecision, mapDiscordSlashInteractionToMessageEnvelope, runNeonDiscordShadowIngress } from "./discordIngress.js";
 import { createSessionBindingFromGatewayMessage, markNeonGatewayRunDelivered } from "./shadowGateway.js";
 import {
   createNeonSessionActorQueue,
@@ -191,10 +197,16 @@ export interface INeonDiscordShadowTapOptions<TMessage, TInteraction = never> {
   readonly mapMessage: INeonDiscordMessageMapper<TMessage>;
   /** Maps a native slash interaction; required to arm interaction dispatch. */
   readonly mapInteraction?: INeonDiscordInteractionMapper<TInteraction>;
+  readonly sideCommands?: INeonDiscordSideCommands;
   /** Optional server-side component registry. Omitted keeps component ingress disabled. */
   readonly componentActionRegistry?: INeonDiscordComponentActionRegistry;
   /** Optional fast-path control runtime. Exact stop commands bypass the normal session queue. */
   readonly runControl?: INeonDiscordRunControlRuntime;
+  /** Only injected by the outbound-ready Codex tap. */
+  readonly chatControls?: {
+    readonly channelIds: ReadonlySet<string>;
+    readonly acquireForkClient: TCodexAppServerHarnessClientProvider;
+  };
   /** Optional one-message live progress surface. Omitted keeps progress cards disabled. */
   readonly progressCards?: INeonDiscordProgressCardRuntime;
   readonly policy: INeonDiscordIngressPolicy;
@@ -581,7 +593,7 @@ export async function startNeonDiscordShadowTap<TMessage, TInteraction = never>(
   if (options.adapter.listenInteractions && mapInteraction) {
     options.adapter.listenInteractions(
       async (interaction) => {
-        await handleTapInteraction(interaction, mapInteraction, options, stats);
+        await handleTapInteraction(interaction, mapInteraction, options, stats, replayGuard);
       },
       (error) => {
         recordTapError(error, options, stats);
@@ -609,6 +621,7 @@ export async function startNeonDiscordShadowTap<TMessage, TInteraction = never>(
     stats,
     close: async () => {
       heartbeat.stop();
+      await options.recoveryCards?.shutdown?.();
       await inboundDebouncer?.flushAll();
       await options.adapter.close();
       stats.running = false;
@@ -894,7 +907,8 @@ export interface IDiscordJsInteractionLike {
   readonly guildId: string | null;
   readonly channelId: string;
   readonly createdTimestamp: number;
-  readonly user: { readonly id: string; readonly username: string };
+  readonly channel?: Pick<IDiscordJsChannelLike, "id" | "parentId" | "isThread"> | null;
+  readonly user: { readonly id: string; readonly username: string; readonly bot?: boolean };
   // `nick` is shared by both discord.js member shapes (GuildMember and the raw
   // APIInteractionGuildMember); `displayName` only exists on GuildMember. Reading
   // both keeps the structural type assignable from the discord.js union.
@@ -921,6 +935,7 @@ export function mapDiscordJsInteractionToSlashEnvelope(
   interaction: IDiscordJsInteractionLike,
   accountId: string
 ): INeonDiscordSlashInteractionEnvelope {
+  const thread = interaction.channel?.isThread?.() ? interaction.channel : undefined;
   const topLevel = interaction.options.data;
   const subcommand = topLevel.find((option) => option.type === DISCORD_SUBCOMMAND_OPTION_TYPE);
   const optionSource = subcommand?.options ?? topLevel;
@@ -930,12 +945,14 @@ export function mapDiscordJsInteractionToSlashEnvelope(
 
   return {
     accountId,
-    channelId: interaction.channelId,
+    channelId: thread?.parentId ?? interaction.channelId,
+    ...(thread ? { threadId: thread.id } : {}),
     interactionId: interaction.id,
     commandName: interaction.commandName,
     author: {
       id: interaction.user.id,
       username: interaction.user.username,
+      ...(interaction.user.bot ? { bot: true } : {}),
       displayName
     },
     createdAt: new Date(interaction.createdTimestamp).toISOString(),
@@ -1036,6 +1053,18 @@ function coalesceDiscordTapInboundDebounceItems<TMessage>(
   };
 }
 
+function noteRecoveryInput<TMessage, TInteraction>(
+  envelope: INeonDiscordMessageEnvelope,
+  options: INeonDiscordShadowTapOptions<TMessage, TInteraction>
+): void {
+  if (!options.recoveryCards?.noteInput) return;
+  const admitted = createNeonDiscordIngressDecision(envelope, options.policy);
+  if (admitted.state === "accepted") {
+    const key = deriveCodexSessionKey(createSessionBindingFromGatewayMessage(admitted.message));
+    options.recoveryCards.noteInput(key, admitted.message.userId);
+  }
+}
+
 async function handleTapMessage<TMessage, TInteraction>(
   message: TMessage,
   options: INeonDiscordShadowTapOptions<TMessage, TInteraction>,
@@ -1053,6 +1082,16 @@ async function handleTapMessage<TMessage, TInteraction>(
       return;
     }
 
+    // Text pasted into a channel is not an authenticated slash interaction.
+    const routed = envelope.content.includes("/") ? createNeonDiscordIngressDecision(envelope, options.policy) : undefined;
+    const content = routed?.state === "accepted" ? routed.message.content : envelope.content.trimStart();
+    const literalCommand = /^\/(\S+)/u.exec(content)?.[1];
+    if (literalCommand && isPrivateDiscordCommand(literalCommand)) {
+      recordDrop("command-not-authorized", options, stats);
+      await persistDiscordTapProbe(options, stats);
+      return;
+    }
+
     // Drop a redelivered MessageCreate (gateway resume/reconnect) before it is
     // processed and persisted a second time.
     const replayKey = buildNeonInboundReplayKey({
@@ -1066,6 +1105,9 @@ async function handleTapMessage<TMessage, TInteraction>(
       return;
     }
 
+    // Cancel before fast paths and debounce. A duplicate or rejected delivery
+    // is not new input and must not disarm the owner's continuation.
+    noteRecoveryInput(envelope, options);
     if (await tryHandleTapRunControl(envelope, options, stats)) {
       return;
     }
@@ -1236,6 +1278,7 @@ async function processTapMessage<TMessage, TInteraction>(
     const routedEnvelope = options.threadWorkspaces
       ? await options.threadWorkspaces.route(message, envelope)
       : envelope;
+    if (routedEnvelope.threadId !== envelope.threadId) noteRecoveryInput(routedEnvelope, options);
     const result = await runNeonDiscordShadowIngress(
       {
         message: routedEnvelope,
@@ -1815,11 +1858,17 @@ async function handleTapInteraction<TMessage, TInteraction>(
   interaction: TInteraction,
   mapInteraction: INeonDiscordInteractionMapper<TInteraction>,
   options: INeonDiscordShadowTapOptions<TMessage, TInteraction>,
-  stats: IMutableDiscordShadowTapStats
+  stats: IMutableDiscordShadowTapStats,
+  replayGuard: INeonDiscordInboundReplayGuard
 ): Promise<void> {
   try {
-    await options.adapter.deferInteractionReply?.(interaction);
     const envelope = mapInteraction(interaction);
+    const control = envelope && prepareDiscordChatControl(envelope, options, replayGuard);
+    await options.adapter.deferInteractionReply?.(interaction);
+    if (control) {
+      await editTapInteractionReply(interaction, await control(), options, stats);
+      return;
+    }
 
     if (!envelope) {
       recordInteractionDrop("unmapped-interaction", options, stats);
@@ -1833,6 +1882,14 @@ async function handleTapInteraction<TMessage, TInteraction>(
       return;
     }
 
+    const side = await options.sideCommands?.handle(envelope);
+    if (side !== undefined) {
+      await editTapInteractionReply(interaction, side, options, stats);
+      return;
+    }
+
+    const slashMessage = mapDiscordSlashInteractionToMessageEnvelope(envelope);
+    if (slashMessage) noteRecoveryInput(slashMessage, options);
     const result = await runNeonDiscordSlashInteractionShadow(
       {
         interaction: envelope,

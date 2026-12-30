@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -35,9 +38,13 @@ describe("Codex app-server contract", () => {
       "initialize",
       "thread/start",
       "thread/resume",
+      "thread/fork",
+      "thread/turns/list",
       "thread/unsubscribe",
       "turn/start",
-      "turn/interrupt"
+      "turn/steer",
+      "turn/interrupt",
+      "account/rateLimits/read"
     ]);
   });
 

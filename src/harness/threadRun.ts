@@ -34,6 +34,7 @@ export interface ICodexThreadStartInput {
   readonly developerInstructions?: string;
   readonly dynamicTools?: readonly ICodexDynamicToolSpec[];
   readonly ephemeral?: boolean;
+  readonly config?: IJsonObject;
 }
 
 export interface ICodexThreadHandle {
@@ -46,6 +47,7 @@ export interface ICodexTurnStartInput {
   readonly client: ICodexAppServerClient;
   readonly threadId: string;
   readonly prompt: string;
+  readonly disableEnvironments?: boolean;
   readonly signal?: AbortSignal;
   readonly cwd?: string;
   readonly approvalPolicy?: TCodexApprovalPolicy;
@@ -101,6 +103,7 @@ export type TCodexRunEvent =
       readonly threadId: string;
       readonly turnId: string;
       readonly status: TCodexTurnStatus;
+      readonly usageLimitExceeded?: true;
     }
   | {
       readonly type: "item.progress";
@@ -120,6 +123,7 @@ export type TCodexRunEvent =
       readonly type: "error";
       readonly message: string;
       readonly willRetry: boolean;
+      readonly usageLimitExceeded?: true;
       /** Present when the error belongs to one turn of the thread. */
       readonly turnId?: string;
     }
@@ -149,6 +153,95 @@ export async function startOrResumeCodexThread(
   };
 }
 
+/** A chat fork only continues the conversation. Do not inherit a tool-enabled source lane. */
+export const codexChatForkSettings = {
+  approvalPolicy: "never",
+  sandbox: "read-only",
+  modelProvider: "openai",
+  baseInstructions: "Continue this private branch from its conversation history. Answer the user's latest message in their language. No tools, files, external actions, or secrets. Use plain text.",
+  config: {
+    "features.shell_tool": false, "features.unified_exec": false, "features.apps": false,
+    "features.multi_agent": false, "features.hooks": false, "features.plugins": false,
+    "features.memories": false, "features.image_generation": false,
+    "features.computer_use": false, "features.view_image": false, "features.goals": false,
+    "features.browser_use": false, "features.multi_agent_v2": false, "features.sleep_tool": false,
+    "features.deferred_tool_world_state": false, "features.send_message_to_user_async": false,
+    "orchestrator.mcp.enabled": false, "skills.bundled.enabled": false, "skills.include_instructions": false,
+    "tools.experimental_request_user_input.enabled": false, "tools.update_plan.enabled": false,
+    include_environment_context: false, project_doc_max_bytes: 0, notify: [] as string[],
+    "shell_environment_policy.inherit": "none", mcp_servers: {}, web_search: "disabled"
+  }
+} as const;
+
+// Config layers merge maps. An empty map alone does not disable a local
+// server. Use names only, never copy a server command, environment or token.
+export async function resolveCodexChatForkSettings(client: ICodexAppServerClient, cwd: string) {
+  const snapshot = await client.request("config/read", { cwd, includeLayers: false, excludeOrigins: true });
+  const config = readNestedValue(snapshot, ["config"]);
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Missing Codex configuration");
+  const servers = config["mcp_servers"];
+  if (servers !== undefined && (!servers || typeof servers !== "object" || Array.isArray(servers))) {
+    throw new Error("Unknown Codex MCP configuration");
+  }
+  const disabled = Object.fromEntries(Object.keys(servers ?? {}).map((name) => [name, { enabled: false }]));
+  return { ...codexChatForkSettings, config: { ...codexChatForkSettings.config, mcp_servers: disabled } };
+}
+
+function isDisabledMcpServer(server: TJsonValue): boolean {
+  const tools = readNestedValue(server, ["tools"]);
+  const resources = readNestedValue(server, ["resources"]);
+  const templates = readNestedValue(server, ["resourceTemplates"]);
+  return readNestedString(server, ["runtimeStatus"]) === "disabled" &&
+    !!tools && typeof tools === "object" && !Array.isArray(tools) && Object.keys(tools).length === 0 &&
+    Array.isArray(resources) && resources.length === 0 && Array.isArray(templates) && templates.length === 0;
+}
+
+export async function verifyCodexChatFork(
+  client: ICodexAppServerClient,
+  response: TJsonValue | undefined,
+  parentId: string
+): Promise<string> {
+  const threadId = readNestedString(response, ["thread", "id"]);
+  const sources = readNestedValue(response, ["instructionSources"]);
+  if (!threadId?.trim() || threadId === parentId || !Array.isArray(sources) || sources.length > 0 ||
+      readNestedString(response, ["thread", "forkedFromId"]) !== parentId ||
+      readNestedString(response, ["modelProvider"]) !== "openai" ||
+      readNestedString(response, ["approvalPolicy"]) !== "never" ||
+      readNestedString(response, ["sandbox", "type"]) !== "readOnly" ||
+      readNestedValue(response, ["sandbox", "networkAccess"]) !== false) {
+    throw new Error("Unverified Codex chat fork");
+  }
+  const status = await client.request("mcpServerStatus/list", { threadId, limit: 100, detail: "toolsAndAuthOnly" });
+  const servers = readNestedValue(status, ["data"]);
+  if (!Array.isArray(servers) || !servers.every(isDisabledMcpServer) || readNestedValue(status, ["nextCursor"]) != null) {
+    throw new Error("Chat fork still has MCP access");
+  }
+  return threadId;
+}
+
+export async function forkCodexThread(
+  client: ICodexAppServerClient,
+  source: { readonly threadId: string; readonly cwd: string; readonly model?: string },
+  lastTurnId: string
+): Promise<string> {
+  const response = await client.request(codexAppServerMethods.threadFork, {
+    ...await resolveCodexChatForkSettings(client, source.cwd),
+    threadId: source.threadId, lastTurnId, cwd: source.cwd, ephemeral: false, excludeTurns: true,
+    ...(source.model ? { model: source.model } : {})
+  });
+  const threadId = await verifyCodexChatFork(client, response, source.threadId);
+  // Check that the server honored the boundary, without hydrating the parent's transcript.
+  const page = await client.request(codexAppServerMethods.threadTurnsList, {
+    threadId, limit: 1, itemsView: "notLoaded", sortDirection: "desc"
+  });
+  const turns = readNestedValue(page, ["data"]);
+  const last = Array.isArray(turns) && turns.length === 1 ? turns[0] : undefined;
+  if (readNestedString(last, ["id"]) !== lastTurnId || readNestedString(last, ["status"]) !== "completed") {
+    throw new Error("Unverified Codex fork boundary");
+  }
+  return threadId;
+}
+
 export async function startCodexTurn(input: ICodexTurnStartInput): Promise<ICodexTurnHandle> {
   const response = await input.client.request(
     codexAppServerMethods.turnStart,
@@ -176,6 +269,19 @@ export async function unsubscribeCodexThread(
   return await client.request(codexAppServerMethods.threadUnsubscribe, {
     threadId
   });
+}
+
+/** Only the owning turn may acknowledge the correction. Never retry as turn/start. */
+export async function steerCodexTurn(
+  client: ICodexAppServerClient,
+  threadId: string,
+  expectedTurnId: string,
+  text: string
+): Promise<boolean> {
+  const response = await client.request(codexAppServerMethods.turnSteer, {
+    threadId, expectedTurnId, input: createTextTurnInput(text)
+  }, { timeoutMs: 8_000 });
+  return readNestedString(response, ["turnId"]) === expectedTurnId;
 }
 
 export async function interruptCodexTurn(
@@ -307,7 +413,10 @@ export function projectCodexNotification(
             type: "turn.completed",
             threadId,
             turnId,
-            status: readTurnStatus(readNestedString(params, ["turn", "status"]))
+            status: readTurnStatus(readNestedString(params, ["turn", "status"])),
+            ...(readNestedString(params, ["turn", "error", "codexErrorInfo"]) === "usageLimitExceeded"
+              ? { usageLimitExceeded: true as const }
+              : {})
           }
         : {
             type: "unknown",
@@ -366,7 +475,10 @@ export function projectCodexNotification(
             readString(params?.["message"]) ??
             "Codex app-server emitted an error"
         ),
-        willRetry: params?.["willRetry"] === true
+        willRetry: params?.["willRetry"] === true,
+        ...(readNestedString(params, ["error", "codexErrorInfo"]) === "usageLimitExceeded"
+          ? { usageLimitExceeded: true as const }
+          : {})
       };
     }
     default:
@@ -387,6 +499,7 @@ function buildThreadStartParams(input: ICodexThreadStartInput): TJsonValue {
     sandbox: input.sandbox,
     baseInstructions: input.baseInstructions,
     developerInstructions: input.developerInstructions,
+    config: input.config,
     dynamicTools: input.dynamicTools ? [...input.dynamicTools] : undefined,
     ephemeral: input.ephemeral
   });
@@ -402,13 +515,15 @@ function buildThreadResumeParams(input: ICodexThreadStartInput): TJsonValue {
     approvalPolicy: input.approvalPolicy,
     sandbox: input.sandbox,
     baseInstructions: input.baseInstructions,
-    developerInstructions: input.developerInstructions
+    developerInstructions: input.developerInstructions,
+    config: input.config
   });
 }
 
 function buildTurnStartParams(input: ICodexTurnStartInput): TJsonValue {
   return compactJsonObject({
     threadId: input.threadId,
+    environments: input.disableEnvironments ? [] : undefined,
     input: createTextTurnInput(input.prompt),
     cwd: input.cwd,
     approvalPolicy: input.approvalPolicy,
@@ -431,6 +546,10 @@ function compactJsonObject(entries: Readonly<Record<string, TJsonValue | undefin
 }
 
 function readNestedString(value: TJsonValue | undefined, path: readonly string[]): string | undefined {
+  return readString(readNestedValue(value, path));
+}
+
+function readNestedValue(value: TJsonValue | undefined, path: readonly string[]): TJsonValue | undefined {
   let current: TJsonValue | undefined = value;
 
   for (const key of path) {
@@ -441,7 +560,7 @@ function readNestedString(value: TJsonValue | undefined, path: readonly string[]
     current = current[key];
   }
 
-  return readString(current);
+  return current;
 }
 
 function readString(value: TJsonValue | undefined): string | undefined {

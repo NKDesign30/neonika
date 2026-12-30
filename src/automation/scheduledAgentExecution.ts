@@ -24,6 +24,7 @@ import {
   type TNeonChannel
 } from "../harness/types.js";
 import { truncateUtf16Safe } from "../text/utf16Safe.js";
+import { splitNeonCheckRun, type INeonCheckReport } from "./automationChecks.js";
 
 const scheduledAgentExecutionEnvKey = "NEON_SCHEDULED_AGENT_EXECUTION_ENABLED" as const;
 const defaultMaxAttempts = 2;
@@ -50,6 +51,7 @@ export interface INeonScheduledAgentExecutionGate {
 export interface INeonScheduledAgentSpecification {
   readonly runId: string;
   readonly source: "cron" | "heartbeat";
+  readonly scheduledChecks?: true;
   readonly sourceId: string;
   readonly agentId: string;
   readonly goal: string;
@@ -70,6 +72,7 @@ export interface INeonScheduledAgentRuntime {
 }
 
 export interface INeonScheduledAgentExecutionResult {
+  readonly checks?: INeonCheckReport;
   readonly state: TNeonScheduledAgentExecutionState;
   readonly run: INeonGatewayShadowRun;
   readonly attempts: number;
@@ -162,6 +165,8 @@ export async function executeNeonScheduledAgentRun(
   const retryEvents: TCodexHarnessEvent[] = [];
   let attempts = 0;
   let terminalRun: INeonGatewayShadowRun | undefined;
+  const scheduledChecks = options.specification.source === "cron" && options.specification.scheduledChecks;
+  let checks: INeonCheckReport | undefined;
 
   while (attempts < maxAttempts) {
     attempts += 1;
@@ -173,6 +178,7 @@ export async function executeNeonScheduledAgentRun(
         { message, memory, agent },
         {
           harness,
+          ...(scheduledChecks ? { scheduledChecks: true } : {}),
           ...(options.runtime.now ? { now: options.runtime.now } : {}),
           createRunId: () => options.specification.runId,
           onRunStarted: async (run) => {
@@ -205,6 +211,11 @@ export async function executeNeonScheduledAgentRun(
       }
     }
 
+    if (scheduledChecks) {
+      const parsed = splitNeonCheckRun(terminalRun);
+      terminalRun = parsed.run;
+      checks = terminalRun.status === "completed" ? parsed.checks : undefined;
+    }
     await writeRun(options.projectRoot, terminalRun);
     if (terminalRun.status === "failed" && attempts < maxAttempts && isTransientRunFailure(terminalRun)) {
       retryEvents.push(createRetryEvent(attempts, maxAttempts));
@@ -223,6 +234,7 @@ export async function executeNeonScheduledAgentRun(
     await writeRun(options.projectRoot, silentRun);
     return {
       state: "silent",
+      ...(checks ? { checks } : {}),
       run: silentRun,
       attempts,
       retryCount: Math.max(0, attempts - 1),
@@ -250,6 +262,7 @@ export async function executeNeonScheduledAgentRun(
     persistedRun.status !== "completed" ? "failed" : delivery.outcome === "uncertain" ? "uncertain" : "executed";
   return {
     state,
+    ...(state === "executed" && checks ? { checks } : {}),
     run: persistedRun,
     attempts,
     retryCount: Math.max(0, attempts - 1),

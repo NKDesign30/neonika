@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika (typed Codex quota failures).
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { appendFile, chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -629,13 +632,20 @@ function parseHarnessEvent(value: unknown): TCodexHarnessEvent | undefined {
             text: value["text"]
           }
         : undefined;
-    case "failed":
-      return typeof value["message"] === "string"
-        ? {
-            kind: "failed",
-            message: value["message"]
-          }
-        : undefined;
+    case "failed": {
+      if (typeof value["message"] !== "string") return undefined;
+      const interruptedThreadId = parseBoundedRuntimeField(value["interruptedThreadId"], 200);
+      const retryAt = value["retryAt"];
+      const quota = value["code"] === "usage-limit-exceeded";
+      return {
+        kind: "failed",
+        message: value["message"],
+        ...(quota ? { code: "usage-limit-exceeded" as const } : {}),
+        ...(interruptedThreadId ? { interruptedThreadId } : {}),
+        ...(quota && typeof retryAt === "string" && Number.isFinite(Date.parse(retryAt)) &&
+          new Date(retryAt).toISOString() === retryAt ? { retryAt } : {})
+      };
+    }
     default:
       return undefined;
   }

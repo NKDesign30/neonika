@@ -15,6 +15,12 @@ import { readReadyCutoverEnv } from "../core/cutover.js";
 import { redactText } from "../harness/redaction.js";
 import { truncateUtf16Safe } from "../text/utf16Safe.js";
 import {
+  automationOfferId,
+  isNeonAutomationReview,
+  reviewFingerprint,
+  type INeonAutomationReview
+} from "./automationReview.js";
+import {
   computeNeonNextRunAtMs,
   NEON_CRON_AT_PREFIX,
   isNeonValidTimeZone,
@@ -70,6 +76,11 @@ export interface INeonCronStoreJob {
   readonly enabled: boolean;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
+  readonly reviewed?: {
+    readonly id: string;
+    readonly decision: "accept" | "decline";
+    readonly declined?: NonNullable<INeonAutomationReview["declined"]>;
+  };
   readonly deliveryTarget?: INeonChannelRouteRef;
   /** IANA zone of the schedule's wall clock. Absent: UTC (jobs from before zones). */
   readonly timeZone?: string;
@@ -85,6 +96,39 @@ export interface INeonCronStoreJob {
   readonly ownerId?: string;
 }
 
+export function isNeonRecurringAgentJob(
+  job: INeonCronStoreJob
+): job is INeonCronStoreJob & { readonly ownerId: string; readonly prompt: string } {
+  const kind = parseNeonCronSchedule(job.schedule).kind;
+  return job.enabled && !!job.prompt && !!job.ownerId && (kind === "cron" || kind === "interval");
+}
+
+export function cronReviewPrompt(job: INeonCronStoreJob & { readonly prompt: string }) {
+  return {
+    config: reviewFingerprint(job), prompt: job.prompt, maxLength: promptMaxLength,
+    ...(job.reviewed?.declined ? { declined: job.reviewed.declined } : {})
+  };
+}
+
+interface ICronReviewDecision {
+  readonly id: string;
+  readonly decision: "accept" | "decline";
+  readonly config: string;
+  readonly offer: NonNullable<INeonAutomationReview["offer"]>;
+  readonly proposed: string;
+}
+
+function isReviewDecision(value: unknown): value is ICronReviewDecision {
+  if (typeof value !== "object" || value === null || !("id" in value) ||
+      !("decision" in value) || (value.decision !== "accept" && value.decision !== "decline") ||
+      !("offer" in value) || !("config" in value) || !("proposed" in value) ||
+      typeof value.proposed !== "string" || !value.proposed.trim() || value.proposed.length > promptMaxLength ||
+      redactText(value.proposed) !== value.proposed) return false;
+  const review = { samples: [], config: value.config, offer: value.offer };
+  return isNeonAutomationReview(review) && !!review.offer &&
+    automationOfferId(review.config, review.offer, value.proposed) === value.id;
+}
+
 type TNeonCronScheduledTurnFields = Pick<
   INeonCronStoreJob,
   "timeZone" | "prompt" | "agentId" | "activeHours" | "quiet" | "ownerId"
@@ -92,7 +136,8 @@ type TNeonCronScheduledTurnFields = Pick<
 
 export interface INeonCronStoreEvent extends TNeonCronScheduledTurnFields {
   readonly id: string;
-  readonly mutation: TNeonCronJobMutation;
+  readonly mutation: TNeonCronJobMutation | "review";
+  readonly review?: ICronReviewDecision;
   readonly atMs: number;
   readonly schedule?: string;
   readonly label?: string;
@@ -244,6 +289,9 @@ export async function appendNeonCronStoreEvent(
     };
   }
 
+  if (event.mutation === "review" && !isReviewDecision(event.review)) {
+    return { state: "blocked", gate, diagnostics: ["Ungültiger Änderungsvorschlag."] };
+  }
   const storePath = resolveNeonCronStorePath(projectRoot);
   await mkdir(dirname(storePath), { recursive: true });
   await appendFile(storePath, `${JSON.stringify(event)}\n`, "utf8");
@@ -292,6 +340,21 @@ export function projectNeonCronStoreJobs(
     }
 
     const previous = jobs.get(event.id);
+    // Compare at projection time, including against a concurrent disable/remove.
+    // Review decisions never reset the failure streak or activate a job.
+    if (event.mutation === "review") {
+      const review = event.review;
+      if (!previous || !isNeonRecurringAgentJob(previous) || !isReviewDecision(review) ||
+          previous.ownerId !== event.ownerId || cronReviewPrompt(previous).config !== review.config) continue;
+      const declined = new Set(previous.reviewed?.declined);
+      if (review.decision === "decline") declined.add(review.offer.kind);
+      jobs.set(event.id, {
+        ...previous,
+        reviewed: { id: review.id, decision: review.decision, ...(declined.size ? { declined: [...declined] } : {}) },
+        ...(review.decision === "accept" ? { prompt: review.proposed } : {})
+      });
+      continue;
+    }
     const enabled = event.mutation === "disable" ? false : event.mutation === "enable" ? true : previous?.enabled ?? true;
     const deliveryTarget = event.deliveryTarget ?? previous?.deliveryTarget;
     const timeZone = event.timeZone ?? previous?.timeZone;
@@ -383,6 +446,7 @@ function parseNeonCronStoreEvent(line: string): INeonCronStoreEvent | undefined 
   const record = value as {
     readonly id?: unknown;
     readonly mutation?: unknown;
+    readonly review?: unknown;
     readonly atMs?: unknown;
     readonly schedule?: unknown;
     readonly label?: unknown;
@@ -394,6 +458,11 @@ function parseNeonCronStoreEvent(line: string): INeonCronStoreEvent | undefined 
     readonly quiet?: unknown;
     readonly ownerId?: unknown;
   };
+  if (record.mutation === "review") {
+    if (typeof record.id !== "string" || typeof record.atMs !== "number" ||
+        typeof record.ownerId !== "string" || !isReviewDecision(record.review)) return undefined;
+    return { id: record.id, atMs: record.atMs, ownerId: record.ownerId, mutation: "review", review: record.review };
+  }
   if (typeof record.id !== "string" || !isCronMutation(record.mutation) || typeof record.atMs !== "number") {
     return undefined;
   }

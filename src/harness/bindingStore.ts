@@ -1,3 +1,6 @@
+// Discord chat controls adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -16,6 +19,9 @@ export interface ICodexThreadBinding {
   readonly baseInstructionsHash?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** Verified completion boundary for a caller-owned fork. Absent on legacy or failed turns. */
+  readonly lastCompletedTurn?: { readonly id: string; readonly scope: string };
+  readonly forkedFromId?: string;
 }
 
 export interface IWriteCodexThreadBindingInput {
@@ -28,6 +34,8 @@ export interface IWriteCodexThreadBindingInput {
   readonly memoryState: TMemoryAttachmentState;
   readonly baseInstructionsHash?: string;
   readonly createdAt?: string;
+  readonly lastCompletedTurn?: ICodexThreadBinding["lastCompletedTurn"];
+  readonly forkedFromId?: string;
 }
 
 export async function writeCodexThreadBinding(
@@ -46,12 +54,17 @@ export async function writeCodexThreadBinding(
     createdAt: input.createdAt ?? now,
     updatedAt: now,
     ...(input.baseInstructionsHash ? { baseInstructionsHash: input.baseInstructionsHash } : {}),
+    ...(input.lastCompletedTurn ? { lastCompletedTurn: input.lastCompletedTurn } : {}),
+    ...(input.forkedFromId ? { forkedFromId: input.forkedFromId } : {}),
     ...(input.model ? { model: input.model } : {})
   };
   const path = resolveBindingPath(projectRoot, input.sessionKey);
 
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(binding, null, 2)}\n`, "utf8");
+  // Named forks are immutable bindings. Never replace another creator's target.
+  await writeFile(path, `${JSON.stringify(binding, null, 2)}\n`, {
+    encoding: "utf8", mode: 0o600, flag: input.forkedFromId ? "wx" : "w"
+  });
 
   return binding;
 }
@@ -101,8 +114,15 @@ export function parseCodexThreadBinding(value: unknown): ICodexThreadBinding | u
     return undefined;
   }
 
+  const turn = record["lastCompletedTurn"];
+  const lastCompletedTurn = turn && typeof turn === "object" &&
+    "id" in turn && typeof turn.id === "string" && turn.id.trim() &&
+    "scope" in turn && typeof turn.scope === "string" && /^[a-f0-9]{64}$/u.test(turn.scope)
+    ? { id: turn.id, scope: turn.scope } : undefined;
   return {
     schemaVersion: 1,
+    ...(lastCompletedTurn ? { lastCompletedTurn } : {}),
+    ...(typeof record["forkedFromId"] === "string" ? { forkedFromId: record["forkedFromId"] } : {}),
     sessionKey: record["sessionKey"],
     threadId: record["threadId"],
     cwd: record["cwd"],
