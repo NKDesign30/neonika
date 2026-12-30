@@ -7,7 +7,9 @@ import { dirname, join, resolve } from "node:path";
 import type { INeonChannelRouteRef } from "../channels/routeProjection.js";
 import type { INeonGatewayShadowRun } from "../gateway/types.js";
 import { sanitizeCronRunIdPart, type INeonCronRunOutcome } from "./cronRunExecutor.js";
-import type { INeonCronStoreJob } from "./cronStore.js";
+import { advanceNeonChecks, isNeonCheckCheckpoint, type INeonCheckCheckpoint } from "./automationChecks.js";
+import { isNeonAutomationReview, recordNeonAutomationReview, type INeonAutomationReview } from "./automationReview.js";
+import { cronReviewPrompt, isNeonRecurringAgentJob, type INeonCronStoreJob } from "./cronStore.js";
 import {
   deliverNeonScheduledNotice,
   type INeonScheduledAgentRuntime,
@@ -37,6 +39,9 @@ export interface INeonCronJobHealthEntry {
   /** `updatedAtMs` of the job definition these failures count against. */
   readonly definitionAtMs: number;
   readonly consecutiveFailures: number;
+  readonly checkpoint?: readonly INeonCheckCheckpoint[];
+  readonly checkedWindow?: string;
+  readonly review?: INeonAutomationReview;
   /** No run before this instant. */
   readonly backoffUntil?: string;
   /** Redacted reason of the latest failure. */
@@ -107,6 +112,11 @@ export async function writeNeonCronJobHealth(projectRoot: string, health: INeonC
   await rename(temporary, path);
 }
 
+/** A lost cursor can emit the same window a second time. It cannot confirm its own repair. */
+export function isNewCronCheckWindow(previous: INeonCronJobHealthEntry | undefined, windowKey: string | undefined): boolean {
+  return !!windowKey && (!previous?.checkedWindow || Date.parse(windowKey) > Date.parse(previous.checkedWindow));
+}
+
 /** The entry of the job's current definition, if there is one. */
 export function selectNeonCronJobHealth(
   health: INeonCronJobHealth | undefined,
@@ -142,15 +152,30 @@ export function recordNeonCronJobOutcomes(
     if (!job) {
       continue;
     }
+    const previous = next[job.id];
+    if (previous?.autoDisabledAt || !isNewCronCheckWindow(previous, outcome.windowKey)) {
+      continue;
+    }
     if (outcome.state === "executed" || outcome.state === "silent") {
-      delete next[job.id];
+      if (outcome.checks && isNeonRecurringAgentJob(job)) {
+        const checkpoint = advanceNeonChecks(previous?.checkpoint, outcome.checks);
+        next[job.id] = {
+          definitionAtMs: job.updatedAtMs,
+          consecutiveFailures: 0,
+          checkedWindow: outcome.windowKey,
+          review: recordNeonAutomationReview(cronReviewPrompt(job), previous?.review, {
+            window: outcome.windowKey,
+            partial: outcome.checks.failed.length > 0,
+            ...(outcome.messageHash ? { messageHash: outcome.messageHash } : {})
+          }),
+          ...(checkpoint.length ? { checkpoint } : {})
+        };
+      } else {
+        delete next[job.id];
+      }
       continue;
     }
     if (outcome.state !== "failed" && outcome.state !== "uncertain") {
-      continue;
-    }
-    const previous = next[job.id];
-    if (previous?.autoDisabledAt) {
       continue;
     }
     const consecutiveFailures = (previous?.consecutiveFailures ?? 0) + 1;
@@ -161,6 +186,9 @@ export function recordNeonCronJobOutcomes(
     const entry: INeonCronJobHealthEntry = {
       definitionAtMs: job.updatedAtMs,
       consecutiveFailures,
+      ...(previous?.checkpoint ? { checkpoint: previous.checkpoint } : {}),
+      ...(previous?.checkedWindow ? { checkedWindow: previous.checkedWindow } : {}),
+      ...(previous?.review ? { review: previous.review } : {}),
       ...(pause ? {} : { backoffUntil: new Date(nowMs + backoffMs).toISOString() }),
       ...(lastFailure ? { lastFailure } : {}),
       ...(pause ? { autoDisabledAt: new Date(nowMs).toISOString() } : {})
@@ -272,16 +300,20 @@ function normalizeEntry(value: unknown): INeonCronJobHealthEntry | undefined {
     !Number.isFinite(definitionAtMs) ||
     typeof consecutiveFailures !== "number" ||
     !Number.isInteger(consecutiveFailures) ||
-    consecutiveFailures < 1
+    consecutiveFailures < 0
   ) {
     return undefined;
   }
+  const checkedWindow = readIsoTime(record["checkedWindow"]);
   const backoffUntil = readIsoTime(record["backoffUntil"]);
   const autoDisabledAt = readIsoTime(record["autoDisabledAt"]);
   const lastFailure = typeof record["lastFailure"] === "string" ? record["lastFailure"] : undefined;
   return {
     definitionAtMs,
     consecutiveFailures,
+    ...(isNeonCheckCheckpoint(record["checkpoint"]) ? { checkpoint: record["checkpoint"] } : {}),
+    ...(checkedWindow ? { checkedWindow } : {}),
+    ...(isNeonAutomationReview(record["review"]) ? { review: record["review"] } : {}),
     ...(backoffUntil ? { backoffUntil } : {}),
     ...(lastFailure ? { lastFailure } : {}),
     ...(autoDisabledAt ? { autoDisabledAt } : {}),

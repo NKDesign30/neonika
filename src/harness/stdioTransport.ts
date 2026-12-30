@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
@@ -58,7 +61,7 @@ export type TCodexStdioSpawn = (
   options: ICodexStdioSpawnOptions
 ) => IStdioChildProcess;
 
-export interface ICodexStdioTransportRuntime {
+export interface ICodexStdioTransportRuntime extends ICodexStdioJsonRpcTransportOptions {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
   readonly spawn?: TCodexStdioSpawn;
@@ -66,6 +69,7 @@ export interface ICodexStdioTransportRuntime {
 
 export interface ICodexStdioJsonRpcTransportOptions {
   readonly maxStdoutLineBytes?: number | undefined;
+  readonly gracefulCloseMs?: number;
 }
 
 export class CodexStdioJsonRpcTransport implements ICodexJsonRpcTransport {
@@ -77,7 +81,7 @@ export class CodexStdioJsonRpcTransport implements ICodexJsonRpcTransport {
 
   constructor(
     private readonly child: IStdioChildProcess,
-    options: ICodexStdioJsonRpcTransportOptions = {}
+    private readonly options: ICodexStdioJsonRpcTransportOptions = {}
   ) {
     this.stdoutReader = new NeonBoundedLineReader({
       input: child.stdout,
@@ -151,9 +155,17 @@ export class CodexStdioJsonRpcTransport implements ICodexJsonRpcTransport {
 
     this.closing = true;
     this.stdoutReader.close();
+    // A fork can be opened by the next process immediately. Let Codex flush
+    // and release its writer lease on EOF before falling back to SIGTERM.
+    const grace = this.options.gracefulCloseMs ?? 0;
+    const exited = grace > 0 ? new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, grace);
+      this.child.once("exit", () => { clearTimeout(timer); resolve(); });
+    }) : undefined;
     this.child.stdin.end();
+    if (exited) await exited;
 
-    if (!this.child.killed && this.child.exitCode === null && this.child.signalCode === null) {
+    if (!this.closed && !this.child.killed && this.child.exitCode === null && this.child.signalCode === null) {
       this.child.kill("SIGTERM");
     }
 
@@ -224,7 +236,7 @@ export function createCodexStdioTransport(
     windowsHide: true
   });
 
-  return new CodexStdioJsonRpcTransport(child);
+  return new CodexStdioJsonRpcTransport(child, runtime);
 }
 
 export function resolveCodexStdioEnvironment(

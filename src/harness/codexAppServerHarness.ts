@@ -2,10 +2,14 @@
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
 import { NEON_SCHEDULED_TURN_MARKER_INSTRUCTION } from "../automation/scheduledTurnMarker.js";
-import type { ICodexAppServerClient } from "./appServerProtocol.js";
+import type { ICodexAppServerClient, IJsonObject } from "./appServerProtocol.js";
+import { isCodexUsageLimitRpcErrorData, mergeCodexLimitUpdate, readCodexUsageLimitRetryAt } from "./codexRateLimits.js";
+import { formatNeonCodexUsageLimitNotice } from "./codexRateLimitsFormat.js";
+import { CodexJsonRpcError } from "./jsonRpcClient.js";
 import { createHash } from "node:crypto";
 
 import {
+  checkpointCodexThreadBinding,
   evaluateNeonBindingResume,
   readCodexThreadBinding,
   writeCodexThreadBinding,
@@ -17,8 +21,12 @@ import { neonPeekabooDynamicToolSpec } from "../tools/peekabooDynamicTool.js";
 import { resolveNeonDiscordWorkGovernanceInstruction } from "../gateway/discordPlanApproval.js";
 import { deriveCodexSessionKey } from "./sessionKey.js";
 import {
+  codexChatForkSettings,
+  resolveCodexChatForkSettings,
+  verifyCodexChatFork,
   projectCodexNotification,
   startCodexTurn,
+  steerCodexTurn,
   startOrResumeCodexThread,
   type TCodexApprovalPolicy,
   type TCodexReasoningEffort,
@@ -47,6 +55,8 @@ export type TCodexAppServerHarnessClientProvider = () =>
 export interface ICodexAppServerHarnessOptions {
   readonly projectRoot: string;
   readonly acquireClient: TCodexAppServerHarnessClientProvider;
+  /** A named fork can only resume its exact child thread with the restricted chat settings. */
+  readonly chatFork?: ICodexThreadBinding;
   readonly inFlightRuns?: ICodexAppServerHarnessLifecycleRegistry;
   readonly model?: string;
   readonly effort?: TCodexReasoningEffort;
@@ -54,6 +64,11 @@ export interface ICodexAppServerHarnessOptions {
   readonly approvalPolicy?: TCodexApprovalPolicy;
   readonly sandbox?: TCodexSandboxMode;
   readonly turnCompletionTimeoutMs?: number;
+}
+
+export interface ICodexTurnControl {
+  readonly scope: string;
+  steer(text: string): Promise<boolean>;
 }
 
 export interface ICodexAppServerHarnessLifecycleRegistry {
@@ -64,6 +79,7 @@ export interface ICodexAppServerHarnessLifecycleRegistry {
     readonly sessionKey: string;
     readonly agentId: string;
     readonly channel: ICodexHarnessInput["binding"]["channel"];
+    readonly control?: ICodexTurnControl;
   }): unknown | null;
   recordActivity(runId: string): void;
   onRunEnd(runId: string): void;
@@ -80,17 +96,22 @@ async function runCodexAppServerHarnessTurn(
   options: ICodexAppServerHarnessOptions,
   input: ICodexHarnessInput
 ): Promise<ICodexHarnessResult> {
-  const sessionKey = deriveCodexSessionKey(input.binding);
+  const fork = options.chatFork;
+  const sessionKey = fork?.sessionKey ?? deriveCodexSessionKey(input.binding);
   const events: TCodexHarnessEvent[] = [];
   const assistantText: string[] = [];
-  const lease = await options.acquireClient();
-  const approvalPolicy = options.approvalPolicy ?? resolveApprovalPolicy(input.binding.mode);
-  const sandbox = options.sandbox ?? resolveSandbox(input.binding.mode);
+  const approvalPolicy = fork ? codexChatForkSettings.approvalPolicy : options.approvalPolicy ?? resolveApprovalPolicy(input.binding.mode);
+  const sandbox = fork ? codexChatForkSettings.sandbox : options.sandbox ?? resolveSandbox(input.binding.mode);
   const persistedBinding = await readCodexThreadBinding(options.projectRoot, sessionKey);
+  const lease = await options.acquireClient();
   let completionStatus: TCodexTurnStatus | undefined;
   let completionFailure: string | undefined;
+  let usageLimitExceeded = false;
+  let quotaTurnId: string | undefined;
+  let acceptedTurnId: string | undefined;
   let lifecycleTrackedRunId: string | undefined;
   let lifecycleStartAttempted = false;
+  let confirmedTurnId: string | undefined;
   // One app-server connection is shared by concurrent runs; only this run's
   // thread may fill, fail or keep alive this turn.
   let activeThreadId: string | undefined;
@@ -106,7 +127,20 @@ async function runCodexAppServerHarnessTurn(
       turnId,
       sessionKey,
       agentId: input.binding.agentId,
-      channel: input.binding.channel
+      channel: input.binding.channel,
+      ...(input.controlScope && input.binding.channel === "discord" ? {
+        control: {
+          scope: input.controlScope,
+          async steer(text: string) {
+            // A notification may precede the turn/start response. Only the response confirms ownership.
+            const active = (): boolean => confirmedTurnId === turnId && !completionStatus &&
+              !completionFailure && !input.abortSignal?.aborted;
+            if (!active()) return false;
+            const accepted = await steerCodexTurn(lease.client, threadId, turnId, text);
+            return accepted && active();
+          }
+        }
+      } : {})
     });
 
     if (tracked !== null) {
@@ -126,6 +160,7 @@ async function runCodexAppServerHarnessTurn(
   const MAX_HELD_TURN_EVENTS = 500;
   let ownTurnId: string | undefined;
   let turnStartRequested = false;
+  let turnLimits: IJsonObject | undefined;
   const heldTurnEvents: Array<{
     readonly projected: TCodexRunEvent;
     readonly threadScoped: boolean;
@@ -158,6 +193,12 @@ async function runCodexAppServerHarnessTurn(
       threadScoped = typeof notificationThreadId === "string";
       const rawTurnId = params["turnId"];
       paramsTurnId = typeof rawTurnId === "string" ? rawTurnId : undefined;
+    }
+    if (notification.method === "account/rateLimits/updated") {
+      if (turnStartRequested && (paramsTurnId === undefined || paramsTurnId === ownTurnId)) {
+        turnLimits = mergeCodexLimitUpdate(turnLimits, params);
+      }
+      return;
     }
     const projected = projectCodexNotification(notification);
 
@@ -205,12 +246,12 @@ async function runCodexAppServerHarnessTurn(
       }
     }
 
-    if (projected.type === "turn.completed") {
-      completionStatus = projected.status;
-    }
-
-    if (projected.type === "error" && !projected.willRetry) {
-      completionFailure = projected.message;
+    if (projected.type === "turn.completed") completionStatus = projected.status;
+    if (projected.type === "error" && !projected.willRetry) completionFailure = projected.message;
+    if ((projected.type === "turn.completed" || (projected.type === "error" && !projected.willRetry)) &&
+        projected.usageLimitExceeded) {
+      usageLimitExceeded = true;
+      if (threadScoped && projected.turnId) quotaTurnId = projected.turnId;
     }
 
     appendProjectedEvent(projected, events, assistantText, input.onEvent);
@@ -231,7 +272,7 @@ async function runCodexAppServerHarnessTurn(
     input.onTurnState?.({ state: "preparing" });
     await lease.client.initialize();
     const model = options.model ?? persistedBinding?.model;
-    const baseInstructions = buildBaseInstructions(
+    const baseInstructions = fork ? codexChatForkSettings.baseInstructions : buildBaseInstructions(
       input,
       options.enableCapacityUpgradeRequests === true,
       options.model,
@@ -254,6 +295,13 @@ async function runCodexAppServerHarnessTurn(
         ? persistedBinding.threadId
         : undefined;
 
+    if (fork && (!fork.forkedFromId || !resumeThreadId || resumeThreadId !== fork.threadId ||
+        persistedBinding?.sessionKey !== sessionKey || persistedBinding.forkedFromId !== fork.forkedFromId)) {
+      throw new Error("Chat fork cannot be resumed");
+    }
+    if (input.requiredThreadId !== undefined && resumeThreadId !== input.requiredThreadId) {
+      throw new Error("Codex continuation binding is no longer current");
+    }
     const thread = await startOrResumeCodexThread({
       client: lease.client,
       cwd: input.binding.workspaceRoot,
@@ -261,13 +309,20 @@ async function runCodexAppServerHarnessTurn(
       sandbox,
       ephemeral: false,
       baseInstructions,
-      dynamicTools: [neonPeekabooDynamicToolSpec],
+      dynamicTools: fork ? [] : [neonPeekabooDynamicToolSpec],
+      ...(fork ? await resolveCodexChatForkSettings(lease.client, input.binding.workspaceRoot) : {}),
       ...(resumeThreadId ? { existingThreadId: resumeThreadId } : {}),
       ...(model ? { model } : {})
     });
+    if (fork && (!fork.forkedFromId || await verifyCodexChatFork(lease.client, thread.response, fork.forkedFromId) !== fork.threadId)) {
+      throw new Error("Codex resumed the wrong chat fork");
+    }
+    if (input.requiredThreadId !== undefined && thread.threadId !== input.requiredThreadId) {
+      throw new Error("Codex resumed a different thread");
+    }
     activeThreadId = thread.threadId;
 
-    await persistThreadBinding(options.projectRoot, {
+    const binding = fork ?? await persistThreadBinding(options.projectRoot, {
       sessionKey,
       threadId: thread.threadId,
       cwd: input.binding.workspaceRoot,
@@ -276,7 +331,10 @@ async function runCodexAppServerHarnessTurn(
       memoryState: input.memory.state,
       baseInstructionsHash,
       ...(model ? { model } : {}),
-      ...(persistedBinding ? { createdAt: persistedBinding.createdAt } : {})
+      ...(persistedBinding ? { createdAt: persistedBinding.createdAt } : {}),
+      ...(resumeThreadId === thread.threadId && input.controlScope &&
+        persistedBinding?.lastCompletedTurn?.scope === input.controlScope
+        ? { lastCompletedTurn: persistedBinding.lastCompletedTurn } : {})
     });
 
     turnStartRequested = true;
@@ -285,6 +343,7 @@ async function runCodexAppServerHarnessTurn(
       client: lease.client,
       threadId: thread.threadId,
       prompt: buildPrompt(input),
+      ...(fork ? { disableEnvironments: true } : {}),
       ...(input.abortSignal ? { signal: input.abortSignal } : {}),
       cwd: input.binding.workspaceRoot,
       approvalPolicy,
@@ -292,11 +351,14 @@ async function runCodexAppServerHarnessTurn(
       ...(options.effort ? { effort: options.effort } : {})
     });
 
+    // A turn/started notification may precede a rejected turn/start RPC.
+    acceptedTurnId = turn.turnId;
     if (ownTurnId === undefined) {
       ownTurnId = turn.turnId;
       input.onTurnState?.({ state: "started", threadId: thread.threadId, turnId: turn.turnId });
       releaseHeldTurnEvents();
     }
+    if (turn.turnId === ownTurnId && turn.status === "inProgress") confirmedTurnId = turn.turnId;
     trackLifecycleRun(thread.threadId, turn.turnId);
 
     const finalStatus = await waitForTurnCompletion({
@@ -308,6 +370,19 @@ async function runCodexAppServerHarnessTurn(
       getFailure: () => completionFailure
     });
 
+    confirmedTurnId = undefined;
+    if (!fork && lifecycleTrackedRunId && input.controlScope && finalStatus === "completed" &&
+        ownTurnId === turn.turnId && !input.abortSignal?.aborted) {
+      try {
+        await checkpointCodexThreadBinding(options.projectRoot, binding, { id: turn.turnId, scope: input.controlScope });
+      } catch {
+        // A missing fork checkpoint must not replace the completed answer.
+        recordHarnessEvent(events, {
+          kind: "tool-output", toolName: "codex-app-server", output: "fork checkpoint unavailable",
+          hideFromChannelProgress: true
+        }, input.onEvent);
+      }
+    }
     const finalText = assistantText.join("").trim() || buildFallbackFinalText(finalStatus);
 
     recordHarnessEvent(events, { kind: "final", text: finalText }, input.onEvent);
@@ -324,12 +399,25 @@ async function runCodexAppServerHarnessTurn(
       return finalizeResult(sessionKey, input, events, message, true);
     }
 
+    if (usageLimitExceeded || (error instanceof CodexJsonRpcError && isCodexUsageLimitRpcErrorData(error.data))) {
+      const retryAt = await readCodexUsageLimitRetryAt(lease.client, turnLimits);
+      const message = formatNeonCodexUsageLimitNotice(retryAt);
+      const interruptedThreadId = input.binding.channel === "discord" && retryAt && quotaTurnId &&
+        quotaTurnId === acceptedTurnId && activeThreadId ? redactText(activeThreadId) : undefined;
+      recordHarnessEvent(events, {
+        kind: "failed", message, code: "usage-limit-exceeded",
+        ...(retryAt ? { retryAt: retryAt.toISOString() } : {}),
+        ...(interruptedThreadId ? { interruptedThreadId } : {})
+      }, input.onEvent);
+      return finalizeResult(sessionKey, input, events, message);
+    }
     const message = redactText(error instanceof Error ? error.message : "Codex app-server harness failed");
 
     recordHarnessEvent(events, { kind: "failed", message }, input.onEvent);
 
     return finalizeResult(sessionKey, input, events, message);
   } finally {
+    confirmedTurnId = undefined;
     if (lifecycleTrackedRunId) {
       options.inFlightRuns?.onRunEnd(lifecycleTrackedRunId);
     }
@@ -715,6 +803,7 @@ async function persistThreadBinding(
     readonly approvalPolicy: TCodexApprovalPolicy;
     readonly sandbox: TCodexSandboxMode;
     readonly memoryState: ICodexHarnessInput["memory"]["state"];
+    readonly lastCompletedTurn?: ICodexThreadBinding["lastCompletedTurn"];
     readonly baseInstructionsHash?: string;
     readonly createdAt?: string;
   }

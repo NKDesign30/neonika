@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika (Discord quota recovery exports).
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 export {
   getNeonChannelManifest,
   isNeonChannelPlatform,
@@ -1405,6 +1408,8 @@ export {
   type TCodexDynamicToolCallOutputContentItem,
   type TJsonValue
 } from "./harness/appServerProtocol.js";
+export { readNeonCodexUsageLimitFailure, type ICodexUsageLimitFailure } from "./harness/codexRateLimits.js";
+export { formatNeonCodexUsageLimitNotice } from "./harness/codexRateLimitsFormat.js";
 export {
   CodexJsonRpcClient,
   CodexJsonRpcError,
@@ -1799,6 +1804,7 @@ export {
   type TNeonActivitySnapshotState,
   type TNeonActivityStatus
 } from "./gateway/activitySnapshot.js";
+export type { INeonActivityRecap } from "./gateway/activityRecaps.js";
 export {
   createNeonIndexerSnapshot,
   projectNeonIndexer,
@@ -3582,6 +3588,7 @@ export {
 } from "./gateway/discordProgressCard.js";
 export {
   createNeonDiscordRecoveryRuntime,
+  resolveNeonDiscordQuotaContinuation,
   isNeonDiscordRecoveryActionType,
   readNeonDiscordRecoverySession,
   resolveNeonDiscordRecoverySessionPath,
@@ -3673,3 +3680,12 @@ export {
   isNeonSessionActorQueueCancellationError
 } from "./gateway/sessionActorQueue.js";
 export type { INeonHarnessRuntimeMetadata } from "./harness/types.js";
+
+export {
+  createNeonDiscordSideCommands,
+  resolveNeonDiscordSideCommandCaller,
+  buildNeonDiscordSideQuestionPrompt,
+  NEON_DISCORD_SIDE_QUESTION_INSTRUCTIONS,
+  type INeonDiscordSideCommands,
+  type ICreateNeonDiscordSideCommandsOptions
+} from "./gateway/discordSideCommands.js";

@@ -115,6 +115,19 @@ describe("Neonika run stall watchdog", () => {
     assert.ok(result.events.some((event) => readNeonRunStallMarker(event)?.stage === "warning"));
   });
 
+  it("never adds a second attempt to a single owner-scheduled quota continuation", async () => {
+    const env = createEnv();
+    const harness = new ScriptedHarness([hang(env.registry), answer("must not run")]);
+    const pending = withNeonRunStallWatchdog(harness, env.options()).run({
+      ...env.input(), requiredThreadId: "thread-1"
+    });
+    await waitFor(() => harness.inputs.length === 1);
+    await env.advance(6 * MIN);
+    const result = await pending;
+    assert.equal(harness.inputs.length, 1);
+    assert.equal(result.events.at(-1)?.kind, "failed");
+  });
+
   it("interrupts after six quiet minutes and answers through exactly one recovery turn", async () => {
     const env = createEnv();
     const harness = new ScriptedHarness([hang(env.registry), answer("Fertig nach neuem Anlauf.")]);

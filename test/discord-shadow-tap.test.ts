@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika (Discord quota cancellation).
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,6 +30,37 @@ const allowedGuildId = "900000000000000001";
 const allowedChannelId = "900000000000000005";
 
 describe("Neonika Discord shadow tap", () => {
+  it("invalidates quota continuations before debounce only for admitted new input, then drains on close", async (t) => {
+    const projectRoot = await createTempProjectRoot();
+    t.after(() => rm(projectRoot, { recursive: true, force: true }));
+    const adapter = new MemoryDiscordTapAdapter();
+    const observed: string[] = [];
+    const handle = await startNeonDiscordShadowTap({
+      token: "test-token", projectRoot, adapter,
+      mapMessage: (message) => message,
+      policy: createPolicy({ workspaceRoot: projectRoot }),
+      harness: createDryRunHarness(),
+      memory: { state: "skipped", hitCount: 0, note: "test" },
+      inboundDebounce: { debounceMs: 1500, scheduler: new ManualInboundDebounceScheduler() },
+      recoveryCards: {
+        start: async () => ({ state: "not-applicable", reason: "run-not-failed" }),
+        handleAction: async () => ({ message: "unused" }),
+        noteInput: (_key: string, userId: string) => { observed.push(userId); },
+        shutdown: async () => { observed.push("closed"); }
+      }
+    });
+    const msg = createEnvelope();
+    try {
+      await adapter.emit(createEnvelope({ messageId: "ignored", channelId: "other" }));
+      await adapter.emit(msg);
+      await adapter.emit(msg);
+      assert.deepEqual(observed, [msg.author.id]);
+    } finally {
+      await handle.close();
+    }
+    assert.deepEqual(observed, [msg.author.id, "closed"]);
+  });
+
   it("starts a tap, accepts Discord messages, and persists shadow runs", async () => {
     const projectRoot = await createTempProjectRoot();
     const adapter = new MemoryDiscordTapAdapter();

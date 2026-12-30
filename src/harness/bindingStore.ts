@@ -1,4 +1,9 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+// Discord chat controls adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
+import { randomUUID } from "node:crypto";
+import { link, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createNeonSessionActorQueue } from "../gateway/sessionActorQueue.js";
 import { dirname } from "node:path";
 
 import { resolveBindingPath } from "./statePaths.js";
@@ -6,6 +11,7 @@ import type { TMemoryAttachmentState } from "./types.js";
 
 export interface ICodexThreadBinding {
   readonly schemaVersion: 1;
+  readonly revision?: string;
   readonly sessionKey: string;
   readonly threadId: string;
   readonly cwd: string;
@@ -16,6 +22,9 @@ export interface ICodexThreadBinding {
   readonly baseInstructionsHash?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** Verified completion boundary for a caller-owned fork. Absent on legacy or failed turns. */
+  readonly lastCompletedTurn?: { readonly id: string; readonly scope: string };
+  readonly forkedFromId?: string;
 }
 
 export interface IWriteCodexThreadBindingInput {
@@ -28,15 +37,42 @@ export interface IWriteCodexThreadBindingInput {
   readonly memoryState: TMemoryAttachmentState;
   readonly baseInstructionsHash?: string;
   readonly createdAt?: string;
+  readonly lastCompletedTurn?: ICodexThreadBinding["lastCompletedTurn"];
+  readonly forkedFromId?: string;
 }
+
+// Channel and slash turns can overlap in one gateway. Serialize the entire
+// compare-and-write per binding, including writes that replace the thread.
+const bindingWrites = createNeonSessionActorQueue({ maxIdleMs: 0 });
 
 export async function writeCodexThreadBinding(
   projectRoot: string,
   input: IWriteCodexThreadBindingInput
 ): Promise<ICodexThreadBinding> {
+  const path = resolveBindingPath(projectRoot, input.sessionKey);
+  return bindingWrites.run(path, () => storeBinding(path, input)).finally(() => bindingWrites.cleanupIdle());
+}
+
+export async function checkpointCodexThreadBinding(
+  projectRoot: string,
+  expected: ICodexThreadBinding,
+  turn: NonNullable<ICodexThreadBinding["lastCompletedTurn"]>
+): Promise<void> {
+  const path = resolveBindingPath(projectRoot, expected.sessionKey);
+  await bindingWrites.run(path, async () => {
+    const current = await readCodexThreadBinding(projectRoot, expected.sessionKey);
+    if (!expected.revision || current?.revision !== expected.revision || current.threadId !== expected.threadId ||
+        current.sessionKey !== expected.sessionKey || current.forkedFromId) return;
+    await storeBinding(path, { ...current, lastCompletedTurn: turn });
+  }).finally(() => bindingWrites.cleanupIdle());
+}
+
+async function storeBinding(path: string, input: IWriteCodexThreadBindingInput): Promise<ICodexThreadBinding> {
+  const revision = randomUUID();
   const now = new Date().toISOString();
   const binding: ICodexThreadBinding = {
     schemaVersion: 1,
+    revision,
     sessionKey: input.sessionKey,
     threadId: input.threadId,
     cwd: input.cwd,
@@ -46,13 +82,20 @@ export async function writeCodexThreadBinding(
     createdAt: input.createdAt ?? now,
     updatedAt: now,
     ...(input.baseInstructionsHash ? { baseInstructionsHash: input.baseInstructionsHash } : {}),
+    ...(input.lastCompletedTurn ? { lastCompletedTurn: input.lastCompletedTurn } : {}),
+    ...(input.forkedFromId ? { forkedFromId: input.forkedFromId } : {}),
     ...(input.model ? { model: input.model } : {})
   };
-  const path = resolveBindingPath(projectRoot, input.sessionKey);
-
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(binding, null, 2)}\n`, "utf8");
-
+  const draft = path + "." + revision + ".tmp";
+  try {
+    await writeFile(draft, JSON.stringify(binding, null, 2) + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
+    // Atomically publish complete JSON. A named fork must never replace a winner.
+    if (input.forkedFromId) await link(draft, path);
+    else await rename(draft, path);
+  } finally {
+    await rm(draft, { force: true });
+  }
   return binding;
 }
 
@@ -101,8 +144,16 @@ export function parseCodexThreadBinding(value: unknown): ICodexThreadBinding | u
     return undefined;
   }
 
+  const turn = record["lastCompletedTurn"];
+  const lastCompletedTurn = turn && typeof turn === "object" &&
+    "id" in turn && typeof turn.id === "string" && turn.id.trim() &&
+    "scope" in turn && typeof turn.scope === "string" && /^[a-f0-9]{64}$/u.test(turn.scope)
+    ? { id: turn.id, scope: turn.scope } : undefined;
   return {
     schemaVersion: 1,
+    ...(typeof record["revision"] === "string" ? { revision: record["revision"] } : {}),
+    ...(lastCompletedTurn ? { lastCompletedTurn } : {}),
+    ...(typeof record["forkedFromId"] === "string" ? { forkedFromId: record["forkedFromId"] } : {}),
     sessionKey: record["sessionKey"],
     threadId: record["threadId"],
     cwd: record["cwd"],

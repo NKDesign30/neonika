@@ -262,7 +262,18 @@ const BASE64_LINE = new RegExp(`^${LINE_DECORATION}(?:[A-Za-z0-9+/=]{16,}|=[A-Za
 const BASE64_TAIL_LINE = new RegExp(`^${LINE_DECORATION}[A-Za-z0-9+/=]{1,15}${LINE_TRAIL}`);
 const BASE64_PREFIX = new RegExp(`^${LINE_DECORATION}[A-Za-z0-9+/=]{16,}`);
 
-function redactPrivateKeyBlocks(value: string): string {
+// Keep original line offsets for explicitly selected source excerpts. If a
+// different redaction rule collapses lines, never return a mislabeled window.
+export function redactSourceText(value: string): string | undefined {
+  const masked = redactText(redactPrivateKeyBlocks(value, true));
+  return lineBreaks(masked) === lineBreaks(value) ? masked : undefined;
+}
+
+function lineBreaks(value: string): number {
+  return value.match(/\n/g)?.length ?? 0;
+}
+
+function redactPrivateKeyBlocks(value: string, keepLines = false): string {
   const begin = new RegExp(PRIVATE_KEY_BEGIN.source, "g");
   let output = "";
   let last = 0;
@@ -295,7 +306,8 @@ function redactPrivateKeyBlocks(value: string): string {
     while (start > last && !isBlankOrLineBreak(value.charCodeAt(start - 1))) {
       start -= 1;
     }
-    output += `${value.slice(last, start)}[REDACTED_PRIVATE_KEY]`;
+    output += value.slice(last, start) + "[REDACTED_PRIVATE_KEY]";
+    if (keepLines) output += value.slice(start, end).replace(/[^\r\n]+/gu, "");
     last = end;
     begin.lastIndex = end;
   }

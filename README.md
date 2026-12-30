@@ -231,6 +231,67 @@ A value that is not a host name (a scheme, a path, a list, a bare IPv6
 address) allows nothing: the server prints a warning at start and
 `neonika doctor` shows it on the gateway row.
 
+### Discord conversations and chat recaps
+
+The operator slash-command set includes three private controls. Registration is
+a separate Discord operation. Use a native interaction in an admitted channel.
+These controls require a ready reply canary and an allowed channel.
+Steering and branching also require `NEON_LIVE_RUN_LIFECYCLE_ENABLED=ready`.
+
+| Command | Effect |
+| --- | --- |
+| `/btw frage:What changed? datei:src/cli.ts:20` | Ask a separate question with an optional file excerpt from line 20. The reply is private and the main turn keeps running. |
+| `/steer text:Start with the tests` | Send a correction to your active Codex turn. A stale turn or another sender's turn is refused. |
+| `/fork name:draft` | Branch from your latest completed Codex turn in this chat. A newly recorded completion is required. |
+| `/fork name:draft text:Try a shorter version` | Continue that branch privately with read-only permissions. Ordinary messages stay in the original conversation. |
+
+`/btw` uses the native ChatGPT login and a separate model request. The main
+conversation and the normal run log do not receive the question or the answer.
+File access additionally requires the linked Discord owner
+or a user ID in the comma-separated `NEON_DISCORD_BTW_FILE_USERS` list.
+Only grant this to people who can read the project's source. Allowed UTF-8
+files include source and documentation under `src/`, `ui/src/`, `test/` and
+`docs/`, plus selected root files such as `README.md`. The reader rejects links
+and files over 1 MiB and sends at most 8,000 characters of redacted file text.
+An excerpt is shared with the model provider.
+
+A confirmed Codex quota reset less than 24 hours away may offer one timed
+continuation in the same thread. Only the original sender can schedule or
+cancel it. A new task, changed binding or restart invalidates the permission.
+An unconfirmed turn or reset gets no timer. The runtime never buys credits.
+
+Mission Control → Activity shows the latest request, last successful answer,
+current failure and explicitly linked open tasks per chat in the selected run
+window. Select a row to replay its latest run. Recaps use stored text and make
+no model call. Transcript summary and decision proposals reserve a place in
+the 80-message window for the first qualifying user turn.
+
+### Partial checks and schedule review
+
+Recurring agent runs can report a failed check after the usable part of their
+answer. A private final line such as
+`NEON_CHECKS={"checks":[{"id":"calendar","requestRepair":"Read failed"}]}`
+keeps the check open. The next regular run investigates that source using
+existing read permissions. Only an explicit later
+`NEON_CHECKS={"checks":[{"id":"calendar","verified":true}]}` clears it.
+The scheduler retains up to 32 check IDs. It never schedules a second delivery
+or a repair script. The agent reports what it actually verified.
+
+After five completed regular runs, two partial failures or three identical
+non-silent replies can trigger a prompt suggestion. `cron-store-list` shows pending
+reviews. Preview the current and proposed prompts and use the exact offer ID
+to accept or decline. The prompt stays unchanged until acceptance.
+Use the first command to preview and choose one of the two decisions.
+
+```sh
+neonika cron-review "$JOB_ID"
+neonika cron-review "$JOB_ID" --accept "$OFFER_ID"
+neonika cron-review "$JOB_ID" --decline "$OFFER_ID"
+```
+
+The active onboarding identity (`NEON_OWNER_ID`) must own the job. Decisions
+use the existing `NEON_CRON_STORE_ENABLED=ready` write gate.
+
 ### Failed-run supersession
 
 Historical failed runs stay active cutover evidence until an operator explicitly

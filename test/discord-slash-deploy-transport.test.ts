@@ -1,3 +1,6 @@
+// Discord chat controls adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -31,12 +34,20 @@ describe("buildNeonSlashCommandPayload (Z476)", () => {
     if (result.ok) {
       assert.deepEqual(
         result.commands.map((command) => command.name),
-        ["workboard", "task", "todo", "neon-canary-ping"]
+        ["workboard", "task", "todo", "neon-canary-ping", "btw", "steer", "fork"]
       );
+      const side = result.commands.find((command) => command.name === "btw");
+      assert.deepEqual(side?.options?.map((option) => option.name), ["frage", "datei"]);
+      assert.equal(side?.options?.[0]?.required, true);
+      assert.ok(!side?.options?.[1]?.required);
       const workboard = result.commands.find((command) => command.name === "workboard");
       assert.equal(workboard?.options?.[0]?.name, "task");
       assert.equal(workboard?.options?.[0]?.type, 3);
       assert.equal(workboard?.options?.[0]?.required, true);
+      const options = (name: string) => result.commands.find((command) => command.name === name)
+        ?.options?.map((option) => [option.name, option.required]);
+      assert.deepEqual(options("steer"), [["text", true]]);
+      assert.deepEqual(options("fork"), [["name", true], ["text", false]]);
     }
   });
 

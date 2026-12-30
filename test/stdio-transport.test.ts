@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
@@ -181,6 +184,21 @@ describe("Codex stdio JSON-RPC transport", () => {
     assert.equal(spawnOptions?.env["OPENAI_API_KEY"], undefined);
     assert.equal(spawnOptions?.env["HOME"], "/Users/operator");
     void transport.close();
+  });
+
+  it("gives a session writer a bounded chance to release its thread on EOF", async () => {
+    const child = new FakeStdioChildProcess();
+    const transport = new CodexStdioJsonRpcTransport(child, { gracefulCloseMs: 2000 });
+    const closing = transport.close();
+    assert.equal(child.stdin.writableEnded, true);
+    assert.equal(child.killCount, 0);
+    child.emit("exit", 0, null);
+    await closing;
+    assert.equal(child.killCount, 0);
+
+    const blocked = new FakeStdioChildProcess();
+    await new CodexStdioJsonRpcTransport(blocked, { gracefulCloseMs: 1 }).close();
+    assert.equal(blocked.killCount, 1);
   });
 
   it("rejects sends after close", async () => {

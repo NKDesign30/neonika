@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import {
   codexAppServerMethods,
   type ICodexAppServerClient,
@@ -200,7 +203,10 @@ export class CodexJsonRpcClient implements ICodexAppServerClient {
   private handleServerRequest(request: ICodexAppServerRequest): void {
     const handler = this.serverRequestHandler ?? defaultServerRequestHandler;
 
-    void Promise.resolve(handler(request))
+    // A handler may deny a tool synchronously. Return an RPC error in that
+    // case too, so the app-server can finish the turn.
+    void Promise.resolve()
+      .then(() => handler(request))
       .then(async (result) => {
         await this.transport.send(createResponseMessage(request.id, result));
       })

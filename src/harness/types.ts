@@ -38,6 +38,8 @@ export interface IMemoryExcerpt {
 }
 
 export interface ICodexHarnessInput {
+  /** Delayed continuation must fail closed instead of silently starting a new session. */
+  readonly requiredThreadId?: string;
   readonly abortSignal?: AbortSignal;
   readonly onEvent?: (event: TCodexHarnessEvent) => void;
   /**
@@ -52,6 +54,8 @@ export interface ICodexHarnessInput {
    * plan or diff updates of this run's own turn. Fires regardless of any gate.
    */
   readonly onActivity?: () => void;
+  /** Opaque caller and origin binding. Never projected to the model or the run store. */
+  readonly controlScope?: string;
   readonly runId?: string;
   readonly prompt: string;
   readonly binding: ICodexSessionBinding;
@@ -115,6 +119,10 @@ export type TCodexHarnessEvent =
   | {
       readonly kind: "failed";
       readonly message: string;
+      readonly code?: "usage-limit-exceeded";
+      readonly retryAt?: string;
+      /** Only a provider-confirmed turn with a matching, thread-scoped quota failure can resume. */
+      readonly interruptedThreadId?: string;
     };
 
 export interface ICodexHarnessResult {

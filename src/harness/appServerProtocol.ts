@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 export type TJsonValue = null | boolean | number | string | TJsonValue[] | IJsonObject;
 
 export interface IJsonObject {
@@ -8,11 +11,18 @@ export type TCodexAppServerTransportMode = "stdio" | "websocket";
 
 export type TCodexAppServerMethod =
   | "initialize"
+  | "account/read"
+  | "config/read"
+  | "mcpServerStatus/list"
   | "thread/start"
   | "thread/resume"
+  | "thread/fork"
+  | "thread/turns/list"
   | "thread/unsubscribe"
   | "turn/start"
-  | "turn/interrupt";
+  | "turn/steer"
+  | "turn/interrupt"
+  | "account/rateLimits/read";
 
 export interface ICodexDynamicToolSpec extends IJsonObject {
   readonly name: string;
@@ -112,9 +122,13 @@ export const codexAppServerMethods = {
   initialize: "initialize",
   threadStart: "thread/start",
   threadResume: "thread/resume",
+  threadFork: "thread/fork",
+  threadTurnsList: "thread/turns/list",
   threadUnsubscribe: "thread/unsubscribe",
   turnStart: "turn/start",
-  turnInterrupt: "turn/interrupt"
+  turnSteer: "turn/steer",
+  turnInterrupt: "turn/interrupt",
+  accountRateLimitsRead: "account/rateLimits/read"
 } as const satisfies Record<string, TCodexAppServerMethod>;
 
 export function validateStartOptions(options: ICodexAppServerStartOptions): void {

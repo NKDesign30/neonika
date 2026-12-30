@@ -2,6 +2,10 @@
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
 import assert from "node:assert/strict";
+import { isNeonAutomationReview, recordNeonAutomationReview, reviewFingerprint, type INeonAutomationReview } from "../src/automation/automationReview.js";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promisify } from "node:util";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +18,7 @@ import {
   createNeonCronStoreAutomationSnapshot,
   createNeonDoctorSnapshot,
   projectNeonCronStoreJobs,
+  readNeonCronJobHealth,
   readNeonCronStoreEvents,
   readNeonGatewayRuns,
   resolveNeonAgentAttachment,
@@ -122,6 +127,225 @@ describe("Cron daemon: one run per window after downtime", () => {
   });
 });
 
+describe("Cron daemon: partial checks", () => {
+  for (const status of ["failed", "cancelled"] as const) {
+    it(`keeps split private check fragments out of a ${status} scheduled run`, async (t) => {
+      const root = await tempRoot();
+      t.after(() => rm(root, { force: true, recursive: true }));
+      const clock = Date.parse("2027-03-29T08:00:00.000Z");
+      await addJob(root, clock - 60_000, {
+        id: "inbox", schedule: "every-15m", label: "Inbox", ownerId: "owner-1", prompt: "Prüfe Mails."
+      });
+      const service = armedService(root, () => new Date(clock), {
+        ...replyingRuntime([], ""),
+        resolveHarness: () => ({
+          id: "codex-app-server",
+          run: async (input) => ({
+            sessionKey: "scheduled-test-session",
+            memoryState: input.memory.state,
+            events: [
+              { kind: "assistant-delta", text: "Gut.\nNEON_CHE" },
+              { kind: "assistant-delta", text: 'CKS={"checks":[{"id":"mail","requestRepair":"private-chunk"}]}' },
+              { kind: "final", text: "NEON_CHECKS=private-final" },
+              { kind: "failed", message: "provider error\nNEON_CHECKS=private-error" }
+            ],
+            finalText: "provider error",
+            ...(status === "cancelled" ? { cancelled: true } : {})
+          })
+        })
+      });
+      await service.tickOnce();
+      const [stored] = await readNeonGatewayRuns(root);
+      assert.equal(stored?.status, status);
+      assert.equal(stored.finalText, "provider error");
+      assert.doesNotMatch(JSON.stringify(stored), /NEON_CHE|private-|assistant-delta/u);
+    });
+  }
+
+  it("preserves literal check markers on cron jobs without instrumentation", async (t) => {
+    const root = await tempRoot();
+    t.after(() => rm(root, { force: true, recursive: true }));
+    const clock = Date.parse("2027-03-29T08:00:00.000Z");
+    await addJob(root, clock - 60_000, { id: "simple", schedule: "every-15m", label: "Simple" });
+    const inputs: ICodexHarnessInput[] = [];
+    const text = "Beispiel\nNEON_CHECKS=literal";
+    await armedService(root, () => new Date(clock), replyingRuntime(inputs, text)).tickOnce();
+    assert.doesNotMatch(inputs[0]?.prompt ?? "", /NEON_CHECKS=/u);
+    assert.equal((await readNeonGatewayRuns(root))[0]?.finalText, text);
+  });
+
+  it("replays the exact accepted wording after the suggestion text has changed", async (t) => {
+    const root = await tempRoot();
+    t.after(() => rm(root, { force: true, recursive: true }));
+    await addJob(root, Date.now(), {
+      id: "inbox", schedule: "every-15m", label: "Inbox", ownerId: "owner-1", prompt: "Melde neue Anfragen."
+    });
+    const [job] = projectNeonCronStoreJobs(await readNeonCronStoreEvents(root));
+    assert.ok(job);
+    const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
+    const config = digest(job);
+    const proposed = "Melde neue Anfragen.\n\nHistorischer Wortlaut: Keine Wiederholungen.";
+    const offer = { kind: "duplicate" as const, window: digest("older-window") };
+    const review = { id: digest([config, offer, proposed]), config, offer, proposed, decision: "accept" as const };
+    await appendNeonCronStoreEvent(root, resolveNeonCronStoreGate({ NEON_CRON_STORE_ENABLED: "ready" }), {
+      id: "inbox", ownerId: "owner-1", mutation: "review", atMs: Date.now(), review
+    });
+    const [updated] = projectNeonCronStoreJobs(await readNeonCronStoreEvents(root));
+    assert.equal(updated?.prompt, proposed);
+  });
+
+  it("only lets the linked owner accept a current proposal, without changing authority or scheduling", async () => {
+    const root = await tempRoot();
+    const inputs: ICodexHarnessInput[] = [];
+    let clock = Date.parse("2027-03-29T08:00:00.000Z");
+    const prompt = "Melde neue Anfragen.";
+    const cli = (args: string[], owner = "owner-1", gate = "ready") => promisify(execFile)(
+      process.execPath, [join(process.cwd(), "dist", "src", "cli.js"), ...args, "--config-root", root],
+      { cwd: root, env: { HOME: root, NODE_ENV: "test", NEON_OWNER_ID: owner, NEON_CRON_STORE_ENABLED: gate } }
+    );
+    try {
+      await addJob(root, clock - 60_000, {
+        id: "team/inbox", schedule: "every-15m", label: "Inbox", ownerId: "owner-1", prompt, quiet: true
+      });
+      const service = armedService(root, () => new Date(clock), replyingRuntime(inputs, "Anfrage 7"));
+      for (let count = 0; count < 5; count += 1) {
+        if (count === 4) assert.doesNotMatch((await cli(["cron-store-list"])).stdout, /cron-review/u);
+        await service.tickOnce();
+        clock += 15 * 60_000;
+      }
+      assert.equal(inputs.length, 5);
+      assert.match((await cli(["cron-store-list"])).stdout, /cron-review team\/inbox/u);
+      const review = ["cron-review", "team/inbox"];
+      const { stdout } = await cli(review);
+      assert.ok(stdout.includes(prompt));
+      assert.match(stdout, /Original.*Vorschlag.*NO_REPLY/su);
+      const id = stdout.match(/--accept ([0-9a-f]{24})/u)?.[1];
+      assert.ok(id);
+      const accept = [...review, "--accept", id];
+      await assert.rejects(cli(accept, "stranger"));
+      await assert.rejects(cli(accept, "owner-1", ""));
+      await assert.rejects(cli([...review, "--accept", "a".repeat(24)]));
+      assert.equal((await readNeonCronStoreEvents(root)).length, 1);
+      await cli(accept);
+      await assert.rejects(cli(accept));
+      const events = await readNeonCronStoreEvents(root);
+      const job = projectNeonCronStoreJobs(events)[0];
+      assert.ok(job?.prompt);
+      assert.ok(job.prompt.startsWith(prompt));
+      assert.match(job.prompt, /NO_REPLY/u);
+      assert.equal(job.quiet, true);
+      assert.equal(job.schedule, "every-15m");
+      assert.equal(job.ownerId, "owner-1");
+      assert.equal(job.deliveryTarget, undefined);
+      assert.equal(job.enabled, true);
+      await service.tickOnce();
+      assert.ok(inputs.at(-1)?.prompt.includes(job.prompt));
+      assert.doesNotMatch((await cli(["cron-store-list"])).stdout, /cron-review/u);
+
+      // A newer event can win between the CLI's read and append. Replaying a
+      // stale prompt change on top must not resurrect or rewrite this job.
+      const change = events.at(-1);
+      const initial = events[0];
+      assert.ok(change?.review && initial);
+      assert.equal("proposed" in change.review && change.review.proposed, job.prompt);
+      assert.ok(stdout.includes("Vorschlag " + JSON.stringify(job.prompt)));
+      const tampered = { ...change, review: { ...change.review, proposed: "Different wording" } };
+      assert.equal(projectNeonCronStoreJobs([initial, tampered])[0]?.prompt, prompt);
+      assert.deepEqual(projectNeonCronStoreJobs([initial, { id: "team/inbox", mutation: "remove", atMs: clock }, change]), []);
+      const edited = projectNeonCronStoreJobs([initial, { id: "team/inbox", mutation: "update", label: "Changed", atMs: clock }, change]);
+      assert.equal(edited[0]?.prompt, prompt);
+      const disabled = projectNeonCronStoreJobs([initial, { id: "team/inbox", mutation: "disable", atMs: clock }, change]);
+      assert.equal(disabled[0]?.enabled, false);
+      assert.equal(disabled[0]?.prompt, prompt);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("never repairs or verifies in a replay of the same window", async () => {
+    const root = await tempRoot();
+    const inputs: ICodexHarnessInput[] = [];
+    let clock = Date.parse("2027-03-29T08:00:00.000Z");
+    try {
+      await addJob(root, clock - 60_000, {
+        id: "inbox", schedule: "0 * * * *", timeZone: "UTC", label: "Inbox", ownerId: "owner-1", prompt: "Prüfe E-Mails."
+      });
+      const tick = (reply: string) => armedService(root, () => new Date(clock), replyingRuntime(inputs, reply)).tickOnce();
+      await tick('NO_REPLY\nNEON_CHECKS={"checks":[{"id":"mail","requestRepair":"error"}]}');
+      await rm(resolveNeonCronDaemonCursorPath(root), { force: true });
+      clock += 60_000;
+      await tick('NO_REPLY\nNEON_CHECKS={"checks":[{"id":"mail","verified":true}]}');
+      assert.equal(inputs.length, 2);
+      assert.doesNotMatch(inputs[1]?.prompt ?? "", /Reparatur.*\["mail"\]/u);
+      clock += 60 * 60_000;
+      await tick("NO_REPLY");
+      assert.match(inputs[2]?.prompt ?? "", /Reparatur.*\["mail"\]/u);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("keeps the good result, repairs once on the next tick and waits for the same ID across restarts", async () => {
+    const root = await tempRoot();
+    const inputs: ICodexHarnessInput[] = [];
+    const posts: string[] = [];
+    let clock = Date.parse("2027-03-29T08:00:00.000Z");
+    try {
+      await addJob(root, clock - 60_000, {
+        id: "inbox", schedule: "every-15m", label: "Inbox", ownerId: "owner-1",
+        prompt: "Prüfe Kalender und Mails.", deliveryTarget: canaryTarget
+      });
+      const tick = async (reply: string): Promise<string> => {
+        const service = armedService(root, () => new Date(clock), {
+          ...replyingRuntime(inputs, reply), sender: canarySender(posts)
+        });
+        await service.tickOnce();
+        clock += 15 * 60_000;
+        return inputs.at(-1)?.prompt ?? "";
+      };
+      const failed = 'NEON_CHECKS={"checks":[{"id":"calendar","requestRepair":"never-echo-this"}]}';
+      await tick("Zwei Mails.\n" + failed);
+      assert.deepEqual(posts, ["Zwei Mails."]);
+      assert.doesNotMatch(JSON.stringify(await readNeonGatewayRuns(root)), /never-echo-this/u);
+      assert.doesNotMatch(JSON.stringify(await readNeonCronJobHealth(root)), /never-echo-this/u);
+      assert.match(inputs[0]?.prompt ?? "", /NEON_CHECKS=.*<<<NEON_UNTRUSTED_EXTERNAL/su);
+      const repair = await tick("NO_REPLY\n" + failed);
+      assert.doesNotMatch(repair.split("<<<NEON_UNTRUSTED_EXTERNAL")[0] ?? "", /calendar|Prüfe Kalender/u);
+      assert.match(repair, /Reparatur.*\["calendar"\]/u);
+      assert.doesNotMatch(repair, /never-echo-this/u);
+      const verify = await tick('NO_REPLY\nNEON_CHECKS={"checks":[{"id":"mail","verified":true}]}');
+      assert.match(verify, /Verifikation.*\["calendar"\]/u);
+      assert.doesNotMatch(verify, /Reparatur.*calendar/u);
+      assert.match(await tick('NO_REPLY\nNEON_CHECKS={"checks":[{"id":"calendar","verified":true}]}'), /Verifikation.*\["calendar"\]/u);
+      assert.doesNotMatch(await tick("NO_REPLY"), /\["calendar"\]/u);
+      assert.equal(inputs.length, 5);
+      assert.deepEqual(posts, ["Zwei Mails."]);
+      const cli = (args: string[]) => promisify(execFile)(
+        process.execPath, [join(process.cwd(), "dist", "src", "cli.js"), ...args],
+        { cwd: root, env: { HOME: root, NODE_ENV: "test", NEON_OWNER_ID: "owner-1", NEON_CRON_STORE_ENABLED: "ready" } }
+      );
+      const { stdout } = await cli(["cron-review", "inbox"]);
+      assert.match(stdout, /Teilprüfung/u);
+      const id = stdout.match(/--decline ([0-9a-f]{24})/u)?.[1];
+      assert.ok(id);
+      await cli(["cron-review", "inbox", "--decline", id]);
+      await assert.rejects(cli(["cron-review", "inbox", "--accept", id]));
+      assert.equal(projectNeonCronStoreJobs(await readNeonCronStoreEvents(root))[0]?.prompt, "Prüfe Kalender und Mails.");
+      for (let count = 0; count < 5; count += 1) await tick("NO_REPLY\n" + failed);
+      assert.doesNotMatch((await cli(["cron-store-list"])).stdout, /cron-review/u);
+      for (let count = 0; count < 4; count += 1) await tick("Unverändert.");
+      await assert.rejects(cli(["cron-review", "inbox"]));
+      await tick("Unverändert.");
+      const newer = (await cli(["cron-review", "inbox"])).stdout;
+      assert.match(newer, /[Ii]n den fünf ausgewerteten Läufen.*identisch/u);
+      assert.doesNotMatch(newer, /Teilprüfung/u);
+      assert.ok(!newer.includes(id));
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+});
+
 describe("Cron daemon: silent replies", () => {
   it("ends a NO_REPLY turn silently: terminal run, no message", async () => {
     const root = await tempRoot();
@@ -198,10 +422,12 @@ describe("Cron daemon: uncertain deliveries", () => {
         schedule: "30 7 * * *",
         label: "Brief",
         timeZone: berlin,
+        ownerId: "owner-1",
+        prompt: "Check for overdue tasks.",
         deliveryTarget: canaryTarget
       });
       const runtime: INeonScheduledAgentRuntime = {
-        ...replyingRuntime(inputs, "Two tasks are overdue."),
+        ...replyingRuntime(inputs, 'Two tasks are overdue.\nNEON_CHECKS={"checks":[{"id":"unknown","requestRepair":"error"}]}'),
         sender: canarySender(posts, async () => {
           throw new Error("socket closed after the request was written");
         })
@@ -217,6 +443,7 @@ describe("Cron daemon: uncertain deliveries", () => {
       assert.equal(inputs.length, 2);
       assert.equal(replay.execution.createdRunIds[0], first.execution.createdRunIds[0]);
       assert.equal(posts.length, 1);
+      assert.doesNotMatch(inputs[1]?.prompt ?? "", /Reparatur.*unknown/u);
       assert.equal(first.execution.uncertainRunCount, 1);
       assert.equal(replay.execution.uncertainRunCount, 1);
       assert.equal(runs[0]?.delivery.state, "suppressed");
@@ -513,3 +740,17 @@ function replyingRuntime(inputs: ICodexHarnessInput[], finalText: string): INeon
     maxAttempts: 1
   };
 }
+
+it("counts a delivered response and a partial check independently in the same window", () => {
+  const job = { config: reviewFingerprint("job"), prompt: "Check inbox", maxLength: 1000 };
+  let review: INeonAutomationReview | undefined;
+  for (const [index, response] of ["A", "A", "A", "B", ""].entries()) {
+    review = recordNeonAutomationReview(job, review, {
+      window: String(index), partial: index === 0,
+      ...(response ? { messageHash: reviewFingerprint(response) } : {})
+    });
+    assert.ok(isNeonAutomationReview(review));
+  }
+  assert.equal(review?.offer?.kind, "duplicate");
+  assert.ok(isNeonAutomationReview({ config: job.config, samples: ["partial", "silent"] }));
+});

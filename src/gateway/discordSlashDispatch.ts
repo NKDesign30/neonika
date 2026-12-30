@@ -1,3 +1,6 @@
+// Discord chat controls adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 /**
  * Discord slash/interaction shadow dispatch (parity row "Slash-Commands /
  * Interactive-Dispatch").
@@ -24,6 +27,7 @@
  * in shadow regardless.
  */
 
+import { isPrivateDiscordCommand } from "./discordChatControls.js";
 import type { IMemoryAttachment } from "../harness/types.js";
 import {
   mapDiscordSlashInteractionToMessageEnvelope,
@@ -66,6 +70,11 @@ export async function runNeonDiscordSlashInteractionShadow(
   input: INeonDiscordSlashDispatchInput,
   options: INeonDiscordShadowIngressOptions
 ): Promise<TNeonDiscordSlashDispatchResult> {
+  // Private side commands must never become a persisted ordinary run when
+  // a tap has no handler (for example during an upgrade).
+  if (isPrivateDiscordCommand(input.interaction.commandName)) {
+    return { state: "dropped", reason: "command-not-authorized" };
+  }
   const envelope = mapDiscordSlashInteractionToMessageEnvelope(input.interaction);
 
   if (!envelope) {

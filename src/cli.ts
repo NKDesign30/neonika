@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, platform, tmpdir, userInfo } from "node:os";
 import { createServer as createNetServer } from "node:net";
@@ -9,9 +12,13 @@ import { DatabaseSync } from "node:sqlite";
 import { text as readStreamText } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
+import { createNeonDiscordSideModel } from "./llm/discordSideModel.js";
+import { createNeonDiscordSideCommands, NEON_DISCORD_SIDE_QUESTION_INSTRUCTIONS } from "./gateway/discordSideCommands.js";
+import { acquireDiscordChatForkClient } from "./gateway/discordChatControls.js";
 import { runNeonSummaryQualityCheck } from "./indexer/summaryQualityCli.js";
 import { isNeonChatMessageVisibleAsContext } from "./automation/scheduledAgentExecution.js";
 import { runNeonCronProposeCommand } from "./automation/scheduledTurnProposals.js";
+import { listCronReviewHints, runCronReviewCommand } from "./automation/cronReviewCli.js";
 import {
   createNeonScheduledTurnCardRuntime,
   isNeonScheduledTurnCardActionType,
@@ -185,6 +192,7 @@ import {
   createNeonDiscordRunControl,
   createNeonDiscordProgressCardRuntime,
   createNeonDiscordRecoveryRuntime,
+  resolveNeonDiscordQuotaContinuation,
   createNeonDiscordAgentButtonsRuntime,
   createNeonDiscordPlanApprovalRuntime,
   createNeonDiscordSessionRuntimePicker,
@@ -740,6 +748,14 @@ const commands: Record<string, ICommand> = {
     description:
       "Feed a real cron daemon tick into the gated intent history (emitted/catch-up/skipped). Default-off append is blocked; armed path writes to an isolated tmp JSONL and renders it. Never executes a run.",
     run: runCronIntentLogSmoke
+  },
+  "cron-review": {
+    description: "Inspect or decide a prompt suggestion as the linked owner (cron-review <id> [--accept|--decline <offer-id>]).",
+    run: async () => {
+      const result = await runCronReviewCommand(process.cwd(), process.argv.slice(3), process.env);
+      if (!result.ok) process.exitCode = 2;
+      return result.output;
+    }
   },
   "cron-store-list": {
     description: "List persisted operator cron jobs from the append-only cron store (read-only).",
@@ -3636,6 +3652,8 @@ function createDelayedTurnCodexClient(): IDelayedTurnCodexClient {
       requests.push({ method, params });
 
       switch (method) {
+        case "account/read":
+          return { account: null };
         case "thread/start":
           return { thread: { id: "thread-harness-smoke" } };
         case "thread/resume":
@@ -3648,6 +3666,12 @@ function createDelayedTurnCodexClient(): IDelayedTurnCodexClient {
             emitTurnCompleted("completed");
           }, 250);
           return { turn: { id: "turn-harness-smoke", status: "inProgress" } };
+        case "config/read":
+        case "mcpServerStatus/list":
+        case "thread/fork":
+        case "thread/turns/list":
+        case "turn/steer":
+          throw new Error("Delayed turn smoke does not exercise chat controls");
         case "turn/interrupt":
           interruptTurnIds.push(readTurnInterruptId(params));
           if (completionTimer) {
@@ -3660,6 +3684,8 @@ function createDelayedTurnCodexClient(): IDelayedTurnCodexClient {
           return { status: "ok" };
         case "thread/unsubscribe":
           return { status: "ok" };
+        case "account/rateLimits/read":
+          throw new Error("Delayed turn smoke does not query Codex plan limits");
         case "initialize":
           initialized = true;
           return { status: "ok" };
@@ -5587,9 +5613,18 @@ async function runDiscordShadowTap(): Promise<undefined> {
     return selectNeonHarness(agent?.runtime ?? "codex", harnessRegistry).harness;
   };
   if (recoveryCardsRequested && canaryReplyTransport) {
+    const resolveQuota = (run: INeonGatewayShadowRun, requiredThreadId: string) => {
+      if (!canaryReplySender || !canaryReplyAllowlist.channels.has(run.request.channelId) ||
+          !evaluateNeonCanaryLivePreconditions(process.env).ready ||
+          sessionQueue.getPendingCountForSession(run.harnessSessionKey) !== 0) {
+        return undefined;
+      }
+      return resolveNeonDiscordQuotaContinuation({ run, requiredThreadId, policy: tapPolicy, resolveHarness: resolveTapHarness });
+    };
     recoveryRuntime = createNeonDiscordRecoveryRuntime({
       projectRoot: process.cwd(),
       registry: componentActionRegistry,
+      onScheduleError: () => process.stderr.write("Discord quota continuation failed. No further attempt scheduled.\n"),
       transport: {
         postComponents: async (target, content, rows, embeds) => {
           if (!canaryReplyAllowlist.channels.has(target.channelId)) {
@@ -5598,7 +5633,8 @@ async function runDiscordShadowTap(): Promise<undefined> {
           return await canaryReplyTransport.postComponents(target, content, rows, embeds);
         }
       },
-      canContinue: async (run) => {
+      canContinue: async (run, requiredThreadId) => {
+        if (requiredThreadId) return resolveQuota(run, requiredThreadId) !== undefined;
         const binding = await readCodexThreadBinding(process.cwd(), run.harnessSessionKey);
         const activeRuntime = runtimePicker?.resolve(run.harnessSessionKey, run.request.userId) ?? harnessRegistry.codex.runtime;
         return binding !== undefined &&
@@ -5607,10 +5643,14 @@ async function runDiscordShadowTap(): Promise<undefined> {
           run.runtime !== undefined &&
           sameHarnessRuntime(activeRuntime, run.runtime);
       },
-      execute: async ({ action, run }) => {
+      execute: async ({ action, run, requiredThreadId }) => {
+        const quota = requiredThreadId ? resolveQuota(run, requiredThreadId) : undefined;
+        if (requiredThreadId && !quota) throw new Error("Discord quota continuation is no longer available");
         const timestamp = new Date().toISOString();
         let recoveryEnvelope: INeonDiscordMessageEnvelope;
-        if (action === "retry") {
+        if (quota) {
+          recoveryEnvelope = quota.message;
+        } else if (action === "retry") {
           if (!run.request.messageId || !adapter.fetchMessage) {
             throw new Error("Original Discord message is unavailable for retry");
           }
@@ -5646,13 +5686,15 @@ async function runDiscordShadowTap(): Promise<undefined> {
           };
         }
         const ingress = await runNeonDiscordShadowIngress(
-          { message: recoveryEnvelope, policy: tapPolicy, resolveMemory },
+          { message: recoveryEnvelope, policy: quota?.policy ?? tapPolicy, resolveMemory },
           {
             projectRoot: process.cwd(),
             agentProfiles: tapRoster.profiles,
-            harness,
-            resolveHarness: resolveTapHarness,
-            resolveContext: resolveDiscordGatewayContext,
+            ...(quota ? {
+              harness: quota.harness,
+              resolveAbortSignal: (runId: string, message: INeonGatewayInboundMessage) =>
+                runControl.resolveAbortSignal(runId, run.harnessSessionKey, message.createdAt)
+            } : { harness, resolveHarness: resolveTapHarness, resolveContext: resolveDiscordGatewayContext }),
             sessionQueue,
             ...(writeLiveRun ? { writeRun: writeLiveRun, writeRunningRun: writeLiveRun } : {}),
             workboardIngestion: false,
@@ -5676,6 +5718,7 @@ async function runDiscordShadowTap(): Promise<undefined> {
             ...(canaryVoiceReply ? { voiceReply: canaryVoiceReply } : {})
           });
           await presentPlanApprovalFromReply(ingress.result.run, reply);
+          return { runId: ingress.result.run.runId, status: ingress.result.run.status, reply };
         }
         return { runId: ingress.result.run.runId, status: ingress.result.run.status };
       }
@@ -6116,6 +6159,17 @@ async function runDiscordShadowTap(): Promise<undefined> {
       })
     : undefined;
 
+  const fileReaders = new Set(readOptionalCsvEnv("NEON_DISCORD_BTW_FILE_USERS"));
+  const sideCommands = createNeonDiscordSideCommands({
+    projectRoot: process.cwd(), policy: tapPolicy, inFlightRuns,
+    canAsk: (message) => message.accountId === accountId && canaryReplyAllowlist.channels.has(message.channelId),
+    canReadFile: (message) => discordOwnerLink?.peerId === message.userId || fileReaders.has(message.userId),
+    ...(harnessMode === "codex" && canaryReplySender && canaryReplyPreconditions.ready
+      ? { ask: createNeonDiscordSideModel("codex", NEON_DISCORD_SIDE_QUESTION_INSTRUCTIONS) }
+      : {}),
+    onError: (error) => console.error(`discord-side-command error ${redactText(error.message).slice(0, 200)}`)
+  });
+
   const handle = await startNeonDiscordShadowTap<Message, ChatInputCommandInteraction>({
     token,
     projectRoot: process.cwd(),
@@ -6124,7 +6178,11 @@ async function runDiscordShadowTap(): Promise<undefined> {
     mapMessage: (message) => mapDiscordJsMessageToEnvelope(message, accountId),
     mapInteraction: (interaction) => mapDiscordJsInteractionToSlashEnvelope(interaction, accountId),
     componentActionRegistry,
+    sideCommands,
     runControl,
+    ...(harnessMode === "codex" && lifecycleGate.enabled && canaryReplyRequested && canaryReplyPreconditions.ready
+      ? { chatControls: { channelIds: canaryReplyAllowlist.channels, acquireForkClient: acquireDiscordChatForkClient } }
+      : {}),
     ...(progressCards ? { progressCards } : {}),
     ...(runtimePicker ? { runtimePicker } : {}),
     ...(capacityGate ? { capacityGate } : {}),
@@ -9934,7 +9992,8 @@ async function runCronDaemonRun(): Promise<string> {
 
 async function runCronStoreList(): Promise<string> {
   const jobs = projectNeonCronStoreJobs(await readNeonCronStoreEvents(process.cwd()));
-  return [renderNeonCronStoreJobs(jobs), "", renderNeonCronDeliveryPreview(jobs)].join("\n");
+  const hints = await listCronReviewHints(process.cwd(), jobs, readOptionalEnv("NEON_OWNER_ID"));
+  return [renderNeonCronStoreJobs(jobs), ...hints, "", renderNeonCronDeliveryPreview(jobs)].join("\n");
 }
 
 async function runCronAdd(): Promise<string> {

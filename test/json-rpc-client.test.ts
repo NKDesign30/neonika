@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import assert from "node:assert/strict";
 import { setImmediate as waitImmediate } from "node:timers/promises";
 import { describe, it } from "node:test";
@@ -94,6 +97,21 @@ describe("Codex JSON-RPC client", () => {
       type: "assistant_delta",
       text: "hi"
     });
+    await client.close();
+  });
+
+  it("replies once when a private branch synchronously denies a host tool", async () => {
+    const transport = new MemoryJsonRpcTransport();
+    const client = new CodexJsonRpcClient(transport, {
+      serverRequestHandler() { throw new Error("Tools disabled"); }
+    });
+    transport.emitMessage({ jsonrpc: "2.0", id: "denied", method: "item/tool/call", params: {} });
+    await waitImmediate();
+    assert.deepEqual(transport.sentMessages, [{
+      jsonrpc: "2.0",
+      id: "denied",
+      error: { code: -32_000, message: "Tools disabled" }
+    }]);
     await client.close();
   });
 

@@ -1,3 +1,6 @@
+// Adapted in part from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, utimes, rm } from "node:fs/promises";
@@ -5,6 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createNeonTranscriptSnapshot,
+  createNeonDryRunLlmInvoker,
+  resolveNeonLlmGate,
+  runNeonTranscriptDecisionProposals,
+  runNeonTranscriptSummaryProposal,
+  type INeonLlmInvoker,
   projectNeonTranscript,
   transcriptHomePrefix,
   transcriptProjectLabel
@@ -48,6 +56,43 @@ async function withFixture(run: (projectsDir: string) => Promise<void>): Promise
 const PADDING = "Long enough body so the file clears the 200-byte floor. ".repeat(4);
 
 describe("createNeonTranscriptSnapshot (S1)", () => {
+  it("keeps the redacted opening request in both proposal prompts as the window advances", async () => {
+    await withFixture(async (projectsDir) => {
+      const entries = [
+        { type: "assistant", message: "Was ist der Auftrag?" },
+        { type: "user", message: "Nur lokal testen, kein Push. ghp_aBcD1234567890aBcD1234567890aBcD12" },
+        ...Array.from({ length: 98 }, (_, i) => ({ type: "user", message: `Folgenachricht Nummer ${i + 3}.` }))
+      ];
+      for (const count of [80, 81, 82, 100]) {
+        await writeSession(projectsDir, "demo", "long", entries.slice(0, count), BASE);
+        const snapshot = await createNeonTranscriptSnapshot({ projectsDir, now: BASE, includeMessages: true });
+        const session = snapshot.sessions[0];
+        assert.ok(session?.messages);
+        assert.equal(session.messages.length, 80);
+        assert.equal(session.messages.at(-1)?.messageIndex, count);
+        const prompts: string[] = [];
+        const invoker: INeonLlmInvoker = {
+          invoke(request) {
+            prompts.push(request.prompt);
+            return createNeonDryRunLlmInvoker().invoke(request);
+          }
+        };
+        const options = { session, invoker, gate: resolveNeonLlmGate({}) };
+        await runNeonTranscriptSummaryProposal(options);
+        await runNeonTranscriptDecisionProposals(options);
+        assert.equal(prompts.length, 2);
+        for (const prompt of prompts) {
+          assert.equal(prompt.match(/Nur lokal testen, kein Push/g)?.length, 1);
+          assert.match(prompt, /\[2\] .+Nur lokal testen/);
+          assert.doesNotMatch(prompt, /ghp_aBcD/);
+          assert.equal(prompt.includes("Nachrichten ausgelassen"), count > 81);
+          if (count > 81) assert.match(prompt, /Spätere Korrekturen haben Vorrang/);
+          assert.ok(prompt.includes(`Folgenachricht Nummer ${count}.`));
+        }
+      }
+    });
+  });
+
   it("returns an empty state for a missing projects dir", async () => {
     const snapshot = await createNeonTranscriptSnapshot({
       projectsDir: join(tmpdir(), "neon-does-not-exist-xyz"),

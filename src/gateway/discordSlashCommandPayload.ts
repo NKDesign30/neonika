@@ -1,3 +1,6 @@
+// Discord chat controls adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 /**
  * Pure, side-effect-free builder + validator for Discord slash-command (chat
  * input) definitions to be bulk-registered for a guild. Mirrors the other
@@ -205,6 +208,27 @@ export function createNeonDiscordOperatorSlashCommands(): readonly INeonSlashCom
     {
       name: "neon-canary-ping",
       description: "Neon canary liveness check"
+    },
+    {
+      name: "btw",
+      description: "Nebenfrage, ohne den laufenden Auftrag zu stören",
+      options: [
+        { name: "frage", description: "Deine Frage", type: "string", required: true },
+        { name: "datei", description: "Projektpfad mit optionaler Startzeile, z. B. src/cli.ts:20", type: "string" }
+      ]
+    },
+    {
+      name: "steer",
+      description: "Gib deinem laufenden Codex-Auftrag einen Hinweis",
+      options: [{ name: "text", description: "Deine Korrektur", type: "string", required: true }]
+    },
+    {
+      name: "fork",
+      description: "Ohne Text einen privaten Chat abzweigen, mit Text im Zweig weiterschreiben",
+      options: [
+        { name: "name", description: "Name des Zweigs, z. B. entwurf", type: "string", required: true },
+        { name: "text", description: "Nachricht an einen bestehenden Zweig", type: "string" }
+      ]
     }
   ];
 }

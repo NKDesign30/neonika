@@ -1,4 +1,8 @@
+// Discord chat controls adapted from NK Design's Neon runtime for Neonika.
+// Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
+
 import { readReadyCutoverEnv } from "../core/cutover.js";
+import type { ICodexTurnControl } from "../harness/codexAppServerHarness.js";
 import type { TNeonChannel } from "../harness/types.js";
 
 /**
@@ -38,6 +42,7 @@ export interface INeonInFlightRunGate {
 }
 
 export interface INeonInFlightRunStart {
+  readonly control?: ICodexTurnControl;
   readonly runId: string;
   readonly threadId: string;
   readonly turnId: string;
@@ -75,6 +80,8 @@ export interface INeonInFlightRunRegistry {
   markInterrupting(runId: string): void;
   /** Removes a run from the in-flight set once it reaches a terminal outcome. */
   onRunEnd(runId: string): void;
+  /** Pin an unambiguous owner-bound turn before a Discord acknowledgement can yield. */
+  captureSteer?(sessionKey: string, scope: string, issuedAtMs: number): ((text: string) => Promise<boolean>) | undefined;
   snapshot(): INeonInFlightRunSnapshot;
 }
 
@@ -128,6 +135,8 @@ export function createNeonInFlightRunRegistry(
   const now = options.now ?? ((): Date => new Date());
   const maxEntries = resolveInFlightRunMaxEntries(options.maxEntries);
   const records = new Map<string, INeonInFlightRunRecord>();
+  // The live client capability must never escape in a snapshot.
+  const controls = new Map<string, ICodexTurnControl>();
   let lastActivityAt: string | null = null;
 
   const stamp = (): string => {
@@ -155,6 +164,8 @@ export function createNeonInFlightRunRegistry(
         lastActivityAt: at
       };
       records.set(input.runId, record);
+      if (input.control) controls.set(input.runId, input.control);
+      else controls.delete(input.runId);
       enforceMaxEntries(input.runId);
       return record;
     },
@@ -173,9 +184,21 @@ export function createNeonInFlightRunRegistry(
       records.set(runId, { ...record, state: "interrupting", lastActivityAt: stamp() });
     },
     onRunEnd(runId) {
+      controls.delete(runId);
       if (records.delete(runId)) {
         stamp();
       }
+    },
+    captureSteer(sessionKey, scope, issuedAtMs) {
+      const current = (): ICodexTurnControl | undefined => {
+        const matches = [...records.values()].filter((run) => run.sessionKey === sessionKey);
+        const run = matches.length === 1 ? matches[0] : undefined;
+        return run?.channel === "discord" && run.state === "running" && issuedAtMs >= Date.parse(run.startedAt)
+          ? controls.get(run.runId) : undefined;
+      };
+      const target = current();
+      if (!target || target.scope !== scope) return undefined;
+      return async (text) => target === current() && await target.steer(text) && target === current();
     },
     snapshot() {
       const running = [...records.values()].sort((left, right) =>
@@ -208,6 +231,7 @@ export function createNeonInFlightRunRegistry(
       }
 
       records.delete(runId);
+      controls.delete(runId);
     }
   }
 }
