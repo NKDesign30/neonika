@@ -2,6 +2,7 @@
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
 import assert from "node:assert/strict";
+import { checkpointCodexThreadBinding, writeCodexThreadBinding } from "../src/harness/bindingStore.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -373,4 +374,28 @@ it("withholds private follow-up text when a resumed fork has an MCP server", asy
   } finally {
     await fixture.close();
   }
+});
+
+it("never checkpoints a superseded binding, even on the same thread and millisecond", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const root = await mkdtemp(join(tmpdir(), "binding-queue-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const input = {
+    sessionKey: "chat", threadId: "parent", cwd: root,
+    approvalPolicy: "never", sandbox: "read-only", memoryState: "skipped"
+  } as const;
+  const old = await writeCodexThreadBinding(root, input);
+  const turn = { id: "old", scope: "a".repeat(64) };
+  const [replacement] = await Promise.all([
+    writeCodexThreadBinding(root, input),
+    checkpointCodexThreadBinding(root, old, turn)
+  ]);
+  assert.deepEqual(await readCodexThreadBinding(root, "chat"), replacement);
+  await Promise.all([
+    checkpointCodexThreadBinding(root, replacement, turn),
+    writeCodexThreadBinding(root, { ...input, threadId: "new" })
+  ]);
+  const latest = await readCodexThreadBinding(root, "chat");
+  assert.equal(latest?.threadId, "new");
+  assert.equal(latest?.lastCompletedTurn, undefined);
 });

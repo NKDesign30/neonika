@@ -41,6 +41,12 @@ function isFingerprint(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{24}$/u.test(value);
 }
 
+// A partial run can also have a delivered response. Keep legacy "partial"
+// samples and count the optional fingerprint independently of the check.
+function sampleHash(sample: string): string {
+  return sample.startsWith("partial:") ? sample.slice("partial:".length) : sample;
+}
+
 function isImprovement(value: unknown): value is TImprovement {
   return value === "partial" || value === "duplicate";
 }
@@ -48,7 +54,8 @@ function isImprovement(value: unknown): value is TImprovement {
 export function isNeonAutomationReview(value: unknown): value is INeonAutomationReview {
   if (typeof value !== "object" || value === null || !("config" in value) || !isFingerprint(value.config) ||
       !("samples" in value) || !Array.isArray(value.samples) || value.samples.length >= 5 ||
-      !value.samples.every((item: unknown) => item === "partial" || item === "silent" || isFingerprint(item))) {
+      !value.samples.every((item: unknown) => typeof item === "string" &&
+        (item === "partial" || item === "silent" || isFingerprint(sampleHash(item))))) {
     return false;
   }
   if ("declined" in value && (!Array.isArray(value.declined) || value.declined.length > 2 || !value.declined.every(isImprovement))) {
@@ -76,11 +83,14 @@ export function recordNeonAutomationReview(
     ? previous
     : { config: job.config, samples: [], ...(job.declined ? { declined: job.declined } : {}) };
   if (review.offer) return review;
-  const sample = run.partial ? "partial" : run.messageHash ?? "silent";
+  const sample = run.partial
+    ? run.messageHash ? "partial:" + run.messageHash : "partial"
+    : run.messageHash ?? "silent";
   const samples = [...review.samples, sample];
   if (samples.length < 5) return { ...review, samples };
-  const duplicate = samples.some((hash) => isFingerprint(hash) && samples.filter((entry) => hash === entry).length >= 3);
-  const partial = samples.filter((entry) => entry === "partial").length >= 2;
+  const hashes = samples.map(sampleHash).filter(isFingerprint);
+  const duplicate = hashes.some((hash) => hashes.filter((entry) => hash === entry).length >= 3);
+  const partial = samples.filter((entry) => entry.startsWith("partial")).length >= 2;
   const kind = (["partial", "duplicate"] as const).find((candidate) =>
     (candidate === "partial" ? partial : duplicate) &&
     !review.declined?.includes(candidate) && improvedPrompt(job, candidate));

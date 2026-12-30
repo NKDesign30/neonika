@@ -20,6 +20,10 @@ export function isCodexUsageLimitRpcErrorData(data: TJsonValue | undefined): boo
     (isObject(error) && error["codexErrorInfo"] === "usageLimitExceeded");
 }
 
+function creditBlocked(reason: TJsonValue | undefined): reason is "workspace_member_credits_depleted" | "workspace_owner_credits_depleted" {
+  return reason === "workspace_member_credits_depleted" || reason === "workspace_owner_credits_depleted";
+}
+
 // Account notifications are sparse. Retain only the Codex windows observed
 // during this turn. A null window says nothing about a previous observation.
 export function mergeCodexLimitUpdate(
@@ -28,11 +32,14 @@ export function mergeCodexLimitUpdate(
 ): IJsonObject | undefined {
   const update = isObject(params) ? params["rateLimits"] : undefined;
   if (!isObject(update) || (update["limitId"] != null && update["limitId"] !== "codex")) return previous;
+  const previousReason = previous?.["rateLimitReachedType"];
   return {
     limitId: "codex",
     primary: update["primary"] ?? previous?.["primary"] ?? null,
     secondary: update["secondary"] ?? previous?.["secondary"] ?? null,
-    rateLimitReachedType: update["rateLimitReachedType"] ?? null
+    rateLimitReachedType: creditBlocked(previousReason)
+      ? previousReason
+      : update["rateLimitReachedType"] ?? previousReason ?? null
   };
 }
 
@@ -56,7 +63,7 @@ export async function readCodexUsageLimitRetryAt(
   const bucket = isObject(byId) ? byId["codex"] : response["rateLimits"];
   if (!isObject(bucket) || (bucket["limitId"] != null && bucket["limitId"] !== "codex")) return undefined;
   const reached = bucket["rateLimitReachedType"];
-  if (reached === "workspace_member_credits_depleted" || reached === "workspace_owner_credits_depleted") return undefined;
+  if (creditBlocked(reached)) return undefined;
 
   let latest = 0;
   for (const window of [bucket["primary"], bucket["secondary"]]) {

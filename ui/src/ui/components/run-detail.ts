@@ -135,6 +135,26 @@ export class NeonRunDetail extends LitElement {
     this.dispatchEvent(new CustomEvent("detail-close", { bubbles: true, composed: true }));
   }
 
+  private handlePanelKey(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.close();
+      return;
+    }
+    if (event.key !== "Tab" || !(event.currentTarget instanceof HTMLElement)) return;
+    const panel = event.currentTarget;
+    const controls = panel.querySelectorAll<HTMLElement>(
+      "button:enabled, a[href], input:enabled, select:enabled, textarea:enabled, [tabindex]:not([tabindex='-1'])",
+    );
+    const first = controls[0] ?? panel;
+    const last = controls[controls.length - 1] ?? panel;
+    if (event.target === panel || event.target === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  }
+
   private renderBody(): TemplateResult {
     if (this.phase === "loading") return renderLoading();
     if (this.phase === "error") {
@@ -185,14 +205,10 @@ export class NeonRunDetail extends LitElement {
         <div
           class="detail__panel"
           role="dialog"
+          aria-modal="true"
           aria-label=${this.heading}
           tabindex="-1"
-          @keydown=${(event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              this.close();
-            }
-          }}
+          @keydown=${this.handlePanelKey}
         >
           <div class="detail__head">
             <span class="card__title">${this.heading}</span>

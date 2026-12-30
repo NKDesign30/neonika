@@ -34,9 +34,18 @@ export async function listCronReviewHints(
   for (const job of jobs) {
     if (job.ownerId !== owner) continue;
     const pending = selectNeonCronJobHealth(health, job)?.checkpoint;
-    const id = redactText(job.id).replace(/[^a-zA-Z0-9._-]/gu, "_");
+    // Keep the lookup key intact. Only advertise commands that can be copied
+    // safely, without interpolating control characters or redacted identifiers.
+    const id = redactText(job.id).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "_");
     if (pending?.length) hints.push(`${id} · Offene Prüfungen ${pending.map((entry) => entry.id).join(", ")}`);
-    if (pendingOffer(job, health, owner)) hints.push(`Vorschlag prüfen mit cron-review ${id}`);
+    if (pendingOffer(job, health, owner)) {
+      if (id !== job.id || id.startsWith("--")) {
+        hints.push("Vorschlag verfügbar. Mit cron-review und der ursprünglichen Job-ID prüfen.");
+        continue;
+      }
+      const arg = /^[a-zA-Z0-9._/-]+$/u.test(id) ? id : "'" + id.replaceAll("'", "'\\''") + "'";
+      hints.push("Vorschlag prüfen mit cron-review " + arg);
+    }
   }
   return hints;
 }

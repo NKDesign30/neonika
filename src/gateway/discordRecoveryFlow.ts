@@ -137,6 +137,17 @@ interface IQuotaOffer {
   readonly retryAt: string;
   readonly threadId: string;
   timer?: NodeJS.Timeout;
+  armed?: INeonDiscordRecoverySession;
+}
+
+function matchesRecoveryScope(
+  session: INeonDiscordRecoverySession, context: INeonDiscordComponentActionContext
+): boolean {
+  const { interaction } = context;
+  return session.recoveryId === context.resourceRef && session.ownerUserId === interaction.userId &&
+    session.sessionKey === context.sessionKey && session.target.guildId === interaction.guildId &&
+    (session.target.threadId ?? session.target.channelId) === interaction.channelId &&
+    (!interaction.messageId || session.cardMessageId === interaction.messageId);
 }
 
 async function quotaThread(
@@ -293,8 +304,9 @@ export function createNeonDiscordRecoveryRuntime(
       }
       const executed = await options.execute({ action, run, ...(offer ? { requiredThreadId: offer.threadId } : {}) });
       const { reply } = executed;
-      const recovered = executed.status === "completed" &&
-        (reply ? reply.state === "delivered" && reply.outboundSent && Boolean(reply.messageId) : !offer);
+      const recovered = executed.status === "completed" && (reply
+        ? (reply.state === "delivered" || reply.state === "review-pending") && reply.outboundSent && Boolean(reply.messageId)
+        : !offer);
       await writeRecoverySession(options.projectRoot, {
         ...session,
         status: recovered ? "recovered" : "failed-again",
@@ -304,9 +316,11 @@ export function createNeonDiscordRecoveryRuntime(
         updatedAt: now().toISOString()
       });
       return {
-        message: recovered
-          ? `Recovery abgeschlossen. Neuer Lauf: ${redactText(executed.runId).slice(0, 80)}.`
-          : "Recovery ausgeführt, der neue Lauf ist jedoch nicht erfolgreich abgeschlossen."
+        message: recovered && reply?.state === "review-pending"
+          ? "Recovery abgeschlossen. Die Prüfkarte wurde zugestellt, die Freigabe steht noch aus."
+          : recovered
+            ? `Recovery abgeschlossen. Neuer Lauf: ${redactText(executed.runId).slice(0, 80)}.`
+            : "Recovery ausgeführt, der neue Lauf ist jedoch nicht erfolgreich abgeschlossen."
       };
     } catch {
       await writeRecoverySession(options.projectRoot, {
@@ -360,15 +374,23 @@ export function createNeonDiscordRecoveryRuntime(
     context: INeonDiscordComponentActionContext
   ): Promise<INeonDiscordComponentActionOutcome> => {
     const id = requireRecoveryId(context.resourceRef ?? "");
-    return await actions.run(id, async () => {
-      const session = await readNeonDiscordRecoverySession(options.projectRoot, id);
-      if (!session || session.recoveryId !== id || session.ownerUserId !== context.interaction.userId ||
-          session.sessionKey !== context.sessionKey || session.target.guildId !== context.interaction.guildId ||
-          (session.target.threadId ?? session.target.channelId) !== context.interaction.channelId ||
-          (context.interaction.messageId && session.cardMessageId !== context.interaction.messageId)) {
+    const action = parseRecoveryActionType(context.actionType);
+    const armed = offers.get(id)?.armed;
+    if (action === "close" && armed) {
+      // Revoke synchronously, including while the timer awaits preflight or
+      // its running-state write. Only persistence waits for the same queue.
+      if (!matchesRecoveryScope(armed, context) || context.interaction.customId !== armed.closeCustomId ||
+          Date.parse(armed.expiresAt) <= now().getTime()) {
         throw new Error("Discord recovery session scope changed");
       }
-      const action = parseRecoveryActionType(context.actionType);
+      invalidate(id);
+      return { message: "Fortsetzung abgebrochen." };
+    }
+    return await actions.run(id, async () => {
+      const session = await readNeonDiscordRecoverySession(options.projectRoot, id);
+      if (!session || !matchesRecoveryScope(session, context)) {
+        throw new Error("Discord recovery session scope changed");
+      }
       if ((session.status !== "pending" && !(session.status === "scheduled" && action === "close")) ||
           Date.parse(session.expiresAt) <= now().getTime() || !session.allowedActions.includes(action)) {
         throw new Error("Discord recovery action is no longer available");
@@ -390,6 +412,7 @@ export function createNeonDiscordRecoveryRuntime(
           await close(session);
           return { message: "Fortsetzung abgebrochen." };
         }
+        offer.armed = session;
         clearTimeout(offer.timer);
         arm(id, offer);
         return { message: `Einmalige Fortsetzung um ${formatBerlinStamp(new Date(offer.retryAt)).time} Uhr (Europe/Berlin) vorgemerkt. Abbrechen, eine neue Nachricht oder ein Neustart hebt sie auf.` };

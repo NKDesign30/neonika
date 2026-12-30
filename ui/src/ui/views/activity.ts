@@ -66,6 +66,18 @@ export class NeonActivity extends NeonView<ActivitySnapshot> {
   @state() private expanded = false;
   @state() private detail: ActivityRecap | null = null;
 
+  private trigger: HTMLButtonElement | null = null;
+
+  private async closeDetail(): Promise<void> {
+    const trigger = this.trigger;
+    this.trigger = null;
+    this.detail = null;
+    await this.updateComplete;
+    if (!this.isConnected || this.detail) return;
+    const target = trigger?.isConnected ? trigger : this.querySelector<HTMLButtonElement>(".page__head button");
+    target?.focus();
+  }
+
   private renderRecaps(chats: readonly ActivityRecap[]): TemplateResult | typeof nothing {
     if (!chats.length) return nothing;
     const visible = this.expanded ? chats : chats.slice(0, 3);
@@ -82,7 +94,10 @@ export class NeonActivity extends NeonView<ActivitySnapshot> {
         </div>
         <div id="chat-recaps">
           ${repeat(visible, (chat) => chat.conversationId, (chat) => html`
-            <button class="recap" type="button" aria-haspopup="dialog" @click=${() => { this.detail = chat; }}>
+            <button class="recap" type="button" aria-haspopup="dialog" @click=${(event: MouseEvent) => {
+              this.trigger = event.currentTarget as HTMLButtonElement;
+              this.detail = chat;
+            }}>
               <span class="recap__meta">
                 ${renderBadge({ ...statusBadge(chat.status), label: t("recaps." + chat.status) })}
                 <span class="row__sub">${chat.channel} · ${chat.threadId ?? chat.channelId} · @${chat.agentId}</span>
@@ -156,7 +171,7 @@ export class NeonActivity extends NeonView<ActivitySnapshot> {
           </div>
         </div>
         ${this.detail ? html`<neon-run-detail .runId=${this.detail.runId} .heading=${this.detail.topic}
-          @detail-close=${() => { this.detail = null; }}></neon-run-detail>` : nothing}
+          @detail-close=${this.closeDetail}></neon-run-detail>` : nothing}
       </div>
     `;
   }

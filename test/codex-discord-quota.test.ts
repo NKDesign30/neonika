@@ -233,6 +233,13 @@ describe("Discord quota continuation via Codex app-server", () => {
     assert.equal(await read([{ ...first, limitId: "other" }]), undefined);
     assert.equal(await read([first, { ...second, secondary: { usedPercent: 100 } }]), undefined);
     assert.equal(await read([first, { ...second, rateLimitReachedType: "workspace_member_credits_depleted" }]), undefined);
+    for (const reason of ["workspace_member_credits_depleted", "workspace_owner_credits_depleted"]) {
+      const blocked = { ...first, rateLimitReachedType: reason };
+      assert.equal(await read([blocked, second]), undefined);
+      assert.equal(await read([blocked, { ...second, rateLimitReachedType: "rate_limit_reached" }]), undefined);
+      assert.equal(await read([blocked, second], { rateLimits: first }), new Date(reset * 1000).toISOString());
+      assert.equal(await read([blocked, { ...second, rateLimitReachedType: null }]), undefined);
+    }
     assert.equal(await read([first], { rateLimits: first, ordinaryUsageAllowed: true }), undefined);
     assert.equal(await read([], undefined, first), undefined);
   });

@@ -142,6 +142,45 @@ describe("Discord recovery flow", () => {
     assert.equal(transport.posts.length, 1);
   });
 
+  it("honors owner cancellation while the reset preflight is still running", async (t) => {
+    let entered!: () => void;
+    let resume!: (ok: boolean) => void;
+    const checking = new Promise<void>((resolve) => { entered = resolve; });
+    const unblock = new Promise<boolean>((resolve) => { resume = resolve; });
+    const { registry, run, transport, executed, started, projectRoot, runtime } = await quotaFixture(t, 300_000, false, {
+      canContinue: async () => {
+        if (Date.now() === Date.parse(nowIso)) return true;
+        entered();
+        return await unblock;
+      }
+    });
+    const click = (label: string) => registry.dispatch(interaction(
+      readButtonCustomId(transport.rows, label), run.request.userId, "thread-1", label
+    ));
+    assert.equal((await click("Um 11:05 fortsetzen")).state, "completed");
+    t.mock.timers.tick(300_000);
+    await checking;
+    const cancelled = click("Abbrechen");
+    resume(true);
+    const outcome = await cancelled;
+    await runtime.shutdown?.();
+    assert.deepEqual(executed, []);
+    assert.equal(outcome.state, "completed");
+    assert.equal((await readNeonDiscordRecoverySession(projectRoot, started.recoveryId))?.status, "closed");
+  });
+
+  it("counts a delivered review card as a recovered run while approval is pending", async (t) => {
+    const { registry, run, transport, started, projectRoot } = await quotaFixture(t, 300_000, false, { review: true });
+    const id = readButtonCustomId(transport.rows, "Um 11:05 fortsetzen");
+    assert.equal((await registry.dispatch(interaction(id, run.request.userId, "thread-1"))).state, "completed");
+    t.mock.timers.tick(300_000);
+    for (let i = 0; i < 80; i++) {
+      const session = await readNeonDiscordRecoverySession(projectRoot, started.recoveryId);
+      if (session?.recoveryRunId) break;
+    }
+    assert.equal((await readNeonDiscordRecoverySession(projectRoot, started.recoveryId))?.status, "recovered");
+  });
+
   it("posts a notice without a synthetic reply reference or another schedule after a failed continuation", async (t) => {
     const { run, runtime, transport } = await quotaFixture(t, 300_000);
     const failed = {
@@ -324,7 +363,10 @@ describe("Discord recovery flow", () => {
   });
 });
 
-async function quotaFixture(t: TestContext, delay?: number, interruptPreparation = false) {
+async function quotaFixture(
+  t: TestContext, delay?: number, interruptPreparation = false,
+  opts: { readonly canContinue?: () => Promise<boolean>; readonly review?: boolean } = {}
+) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(nowIso) });
   const projectRoot = await mkdtemp(join(tmpdir(), "neon-quota-"));
   t.after(() => rm(projectRoot, { recursive: true, force: true }));
@@ -344,10 +386,12 @@ async function quotaFixture(t: TestContext, delay?: number, interruptPreparation
   const executed: string[] = [];
   const runtime = createNeonDiscordRecoveryRuntime({
     projectRoot, registry, transport,
-    canContinue: async () => true,
+    canContinue: opts.canContinue ?? (async () => true),
     execute: async ({ action }) => {
       executed.push(action);
-      return { runId: "continuation", status: "completed", reply: { state: "delivered", outboundSent: true, messageId: "sent" } };
+      return { runId: "continuation", status: "completed", reply: {
+        state: opts.review ? "review-pending" : "delivered", outboundSent: true, messageId: "sent"
+      } };
     }
   });
   const posting = runtime.start(run);

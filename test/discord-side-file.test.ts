@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 
+import { readDiscordSideFile } from "../src/gateway/discordSideFile.js";
 import {
   createDryRunHarness,
   createNeonDiscordSideCommands,
@@ -83,6 +84,20 @@ it("reads one explicitly selected file in a private side reply, never a normal r
     await tap.close();
     await rm(root, { force: true, recursive: true });
   }
+});
+
+it("keeps the original source line after masking an entire multiline block", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "side-lines-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const block = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
+  await writeFile(join(root, "README.md"), [
+    "before", block, "not-for-output", block.replace("BEGIN", "END"), "target", "next"
+  ].join("\r\n"));
+  const excerpt = await readDiscordSideFile(root, "README.md:5");
+  assert.match(excerpt ?? "", /ab Zeile 5 .*\ntarget\r?\nnext$/u);
+  const masked = await readDiscordSideFile(root, "README.md:3");
+  assert.doesNotMatch(masked ?? "", /not-for-output|PRIVATE KEY/u);
+  assert.match(masked ?? "", /\n\r\n\r\ntarget/u);
 });
 
 it("denies missing grants, unsafe paths, link escapes, binary data and missing lines before inference", async () => {

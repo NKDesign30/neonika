@@ -9,6 +9,7 @@ import { CodexJsonRpcError } from "./jsonRpcClient.js";
 import { createHash } from "node:crypto";
 
 import {
+  checkpointCodexThreadBinding,
   evaluateNeonBindingResume,
   readCodexThreadBinding,
   writeCodexThreadBinding,
@@ -373,12 +374,7 @@ async function runCodexAppServerHarnessTurn(
     if (!fork && lifecycleTrackedRunId && input.controlScope && finalStatus === "completed" &&
         ownTurnId === turn.turnId && !input.abortSignal?.aborted) {
       try {
-        const current = await readCodexThreadBinding(options.projectRoot, sessionKey);
-        if (current?.threadId === binding.threadId && current.updatedAt === binding.updatedAt) {
-          await writeCodexThreadBinding(options.projectRoot, {
-            ...binding, lastCompletedTurn: { id: turn.turnId, scope: input.controlScope }
-          });
-        }
+        await checkpointCodexThreadBinding(options.projectRoot, binding, { id: turn.turnId, scope: input.controlScope });
       } catch {
         // A missing fork checkpoint must not replace the completed answer.
         recordHarnessEvent(events, {

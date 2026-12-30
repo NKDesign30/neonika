@@ -2,6 +2,7 @@
 // Copyright (c) NK Design; used with owner permission. See THIRD_PARTY_NOTICES.md.
 
 import assert from "node:assert/strict";
+import { isNeonAutomationReview, recordNeonAutomationReview, reviewFingerprint, type INeonAutomationReview } from "../src/automation/automationReview.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
@@ -204,7 +205,7 @@ describe("Cron daemon: partial checks", () => {
     );
     try {
       await addJob(root, clock - 60_000, {
-        id: "inbox", schedule: "every-15m", label: "Inbox", ownerId: "owner-1", prompt, quiet: true
+        id: "team/inbox", schedule: "every-15m", label: "Inbox", ownerId: "owner-1", prompt, quiet: true
       });
       const service = armedService(root, () => new Date(clock), replyingRuntime(inputs, "Anfrage 7"));
       for (let count = 0; count < 5; count += 1) {
@@ -213,8 +214,8 @@ describe("Cron daemon: partial checks", () => {
         clock += 15 * 60_000;
       }
       assert.equal(inputs.length, 5);
-      assert.match((await cli(["cron-store-list"])).stdout, /cron-review inbox/u);
-      const review = ["cron-review", "inbox"];
+      assert.match((await cli(["cron-store-list"])).stdout, /cron-review team\/inbox/u);
+      const review = ["cron-review", "team/inbox"];
       const { stdout } = await cli(review);
       assert.ok(stdout.includes(prompt));
       assert.match(stdout, /Original.*Vorschlag.*NO_REPLY/su);
@@ -250,10 +251,10 @@ describe("Cron daemon: partial checks", () => {
       assert.ok(stdout.includes("Vorschlag " + JSON.stringify(job.prompt)));
       const tampered = { ...change, review: { ...change.review, proposed: "Different wording" } };
       assert.equal(projectNeonCronStoreJobs([initial, tampered])[0]?.prompt, prompt);
-      assert.deepEqual(projectNeonCronStoreJobs([initial, { id: "inbox", mutation: "remove", atMs: clock }, change]), []);
-      const edited = projectNeonCronStoreJobs([initial, { id: "inbox", mutation: "update", label: "Changed", atMs: clock }, change]);
+      assert.deepEqual(projectNeonCronStoreJobs([initial, { id: "team/inbox", mutation: "remove", atMs: clock }, change]), []);
+      const edited = projectNeonCronStoreJobs([initial, { id: "team/inbox", mutation: "update", label: "Changed", atMs: clock }, change]);
       assert.equal(edited[0]?.prompt, prompt);
-      const disabled = projectNeonCronStoreJobs([initial, { id: "inbox", mutation: "disable", atMs: clock }, change]);
+      const disabled = projectNeonCronStoreJobs([initial, { id: "team/inbox", mutation: "disable", atMs: clock }, change]);
       assert.equal(disabled[0]?.enabled, false);
       assert.equal(disabled[0]?.prompt, prompt);
     } finally {
@@ -739,3 +740,17 @@ function replyingRuntime(inputs: ICodexHarnessInput[], finalText: string): INeon
     maxAttempts: 1
   };
 }
+
+it("counts a delivered response and a partial check independently in the same window", () => {
+  const job = { config: reviewFingerprint("job"), prompt: "Check inbox", maxLength: 1000 };
+  let review: INeonAutomationReview | undefined;
+  for (const [index, response] of ["A", "A", "A", "B", ""].entries()) {
+    review = recordNeonAutomationReview(job, review, {
+      window: String(index), partial: index === 0,
+      ...(response ? { messageHash: reviewFingerprint(response) } : {})
+    });
+    assert.ok(isNeonAutomationReview(review));
+  }
+  assert.equal(review?.offer?.kind, "duplicate");
+  assert.ok(isNeonAutomationReview({ config: job.config, samples: ["partial", "silent"] }));
+});
